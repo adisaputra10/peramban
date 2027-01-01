@@ -5,7 +5,6 @@
 //! builds open on the same page.
 
 use rc_core::store::Bookmark;
-use rc_core::{search_template, SEARCH_ENGINES};
 use std::path::PathBuf;
 
 fn esc(s: &str) -> String {
@@ -20,14 +19,19 @@ fn wordmark() -> &'static str {
     r#"<div class="logo"><span style="color:#4285f4">G</span><span style="color:#ea4335">o</span><span style="color:#fbbc05">o</span><span style="color:#4285f4">g</span><span style="color:#34a853">l</span><span style="color:#ea4335">e</span></div>"#
 }
 
-pub fn new_tab_html(engine: &str, palette: &rc_core::themes::Palette) -> String {
-    let template = search_template(engine);
-    let label = SEARCH_ENGINES
-        .iter()
-        .find(|e| e.0 == engine)
-        .map(|e| e.1)
-        .unwrap_or("Search");
+/// JSON for an inline script; `<` is escaped so no value can end the script.
+fn js(s: &str) -> String {
+    serde_json::to_string(s)
+        .unwrap_or_else(|_| "\"\"".into())
+        .replace('<', "\\u003c")
+}
 
+pub fn new_tab_html(
+    engine: &str,
+    label: &str,
+    template: &str,
+    palette: &rc_core::themes::Palette,
+) -> String {
     // Google keeps its wordmark; any other engine gets its name in the same slot.
     let logo = if engine == "google" {
         wordmark().to_string()
@@ -61,9 +65,9 @@ button:hover{{box-shadow:0 1px 1px rgba(0,0,0,.1);border-color:{field_border}}}
 a{{color:#1a73e8;text-decoration:none}}
 </style></head><body>
 {logo}
-<form id="f"><input id="q" autofocus placeholder="Search Google or type a URL" autocomplete="off"></form>
-<div class="btns"><button id="sb">{search_label}</button><button id="lucky">I'm Feeling Lucky</button></div>
-<div class="foot">RustChrome v{version} &middot; <a href="https://github.com/RustChrome/RustChrome">github</a></div>
+<form id="f"><input id="q" autofocus placeholder="Search {label}" autocomplete="off"></form>
+<div class="btns"><button id="sb">{search_label}</button>{lucky}</div>
+<div class="foot">Peramban Web v{version} &middot; <a href="https://github.com/adisaputra10/peramban">github</a></div>
 <script>
 const TEMPLATE = {template_json};
 const ROOT = {root_json};
@@ -80,27 +84,30 @@ document.getElementById('sb').addEventListener('click', () => {{
   if (!v) return;
   go(TEMPLATE.replace('{{q}}', encodeURIComponent(v)));
 }});
-document.getElementById('lucky').addEventListener('click', () => {{
+document.getElementById('lucky')?.addEventListener('click', () => {{
   const v = q.value.trim();
   go(v ? ROOT + '/search?q=' + encodeURIComponent(v) : ROOT);
 }});
 </script>
 </body></html>"#,
         version = env!("CARGO_PKG_VERSION"),
-        template_json = serde_json::to_string(template).unwrap_or_else(|_| "\"\"".into()),
-        root_json = serde_json::to_string(
-            template
-                .split('/')
-                .take(3)
-                .collect::<Vec<_>>()
-                .join("/")
-                .as_str()
-        )
-        .unwrap_or_else(|_| "\"\"".into()),
+        label = esc(label),
+        lucky = if engine == "google" {
+            r#"<button id="lucky">I'm Feeling Lucky</button>"#
+        } else {
+            ""
+        },
+        template_json = js(template),
+        root_json = js(&template.split('/').take(3).collect::<Vec<_>>().join("/")),
     )
 }
 
-pub fn error_html(url: &str, message: &str, palette: &rc_core::themes::Palette) -> String {
+pub fn error_html(
+    heading: &str,
+    url: &str,
+    message: &str,
+    palette: &rc_core::themes::Palette,
+) -> String {
     let (bg, fg, sub, code_bg) = (
         palette.bg,
         palette.fg,
@@ -108,7 +115,7 @@ pub fn error_html(url: &str, message: &str, palette: &rc_core::themes::Palette) 
         palette.nt_btn, // sub=dim, code=btn surface
     );
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>Can't be reached</title>
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>{heading}</title>
 <style>
 body{{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
 background:{bg};color:{fg};font-family:arial,sans-serif}}
@@ -116,12 +123,12 @@ div{{max-width:560px;padding:0 24px}}h2{{font-weight:400;margin:0 0 16px;font-si
 p{{color:{sub};line-height:1.6;font-size:14px}}
 code{{background:{code_bg};padding:3px 6px;border-radius:4px;font-size:13px;word-break:break-all}}
 </style></head><body><div>
-<h2>This site can&rsquo;t be reached</h2>
+<h2>{heading}</h2>
 <p><b>{url}</b> could not be loaded.</p>
 <p><code>{url}</code></p>
 <p>{message}</p>
-<p>Check the address, or your network connection, then try again.</p>
 </div></body></html>"#,
+        heading = esc(heading),
         url = esc(url),
         message = esc(message),
     )
@@ -131,11 +138,14 @@ code{{background:{code_bg};padding:3px 6px;border-radius:4px;font-size:13px;word
 pub fn bookmarks_html(items: &[Bookmark]) -> String {
     let mut rows = String::new();
     for b in items {
-        rows.push_str(&format!(
-            "<tr><td><a href=\"{url}\">{title}</a></td><td class=u>{url}</td></tr>",
-            url = esc(&b.url),
-            title = esc(&b.title),
-        ));
+        let (url, title) = (esc(&b.url), esc(&b.title));
+        // An imported file can contain anything; only link what is a web page.
+        let name = if b.url.starts_with("https://") || b.url.starts_with("http://") {
+            format!("<a href=\"{url}\">{title}</a>")
+        } else {
+            title
+        };
+        rows.push_str(&format!("<tr><td>{name}</td><td class=u>{url}</td></tr>"));
     }
     if items.is_empty() {
         rows.push_str(
@@ -180,9 +190,37 @@ td,th{{text-align:left;padding:10px 8px;border-bottom:1px solid #e8eaed}}
 .empty{{color:#80868b}}code{{background:#f1f3f4;padding:2px 5px;border-radius:4px}}
 .box{{border:1px solid #e8eaed;border-radius:10px;padding:16px 18px;margin-top:26px;font-size:14px;color:#3c4043}}
 </style></head><body><h1>Extensions</h1>
-<p class=sub>RustChrome runs userscripts, not Chrome Web Store packages &mdash; WebView2 has no Chrome extension API.</p>
+<p class=sub>Peramban Web runs userscripts, not Chrome Web Store packages. Chrome extensions are not supported yet.</p>
 <table><tr><th>Script</th><th>Path</th></tr>{rows}</table>
 <div class=box><b>Add one:</b> drop a <code>.js</code> file into<br><code>{dir}</code>, then use Settings &rarr; Userscripts &rarr; Reload.</div></body></html>"#,
         dir = esc(dir),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_tab_page_uses_a_custom_engine_safely() {
+        let palette = rc_core::themes::resolve("light").palette;
+        let html = new_tab_html(
+            "custom-x",
+            "<b>Mine",
+            "https://s.test/</script>?q={q}",
+            &palette,
+        );
+        assert!(html.contains("Search &lt;b&gt;Mine"));
+        assert!(html.contains("https://s.test/\\u003c/script>?q={q}"));
+        assert!(!html.contains("Feeling Lucky"));
+    }
+
+    #[test]
+    fn bookmarks_only_link_web_pages() {
+        let html = bookmarks_html(&[Bookmark {
+            title: "x".into(),
+            url: "javascript:alert(1)".into(),
+        }]);
+        assert!(!html.contains("href"));
+    }
 }

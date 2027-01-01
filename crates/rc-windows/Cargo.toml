@@ -3,7 +3,7 @@ name = "rustchrome-win"
 version = "0.3.0"
 edition = "2021"
 license = "MIT"
-description = "RustChrome for Windows — Win32 shell over Microsoft Edge WebView2."
+description = "Peramban Web for Windows — Win32 shell over Microsoft Edge WebView2."
 build = "build.rs"
 
 [[bin]]

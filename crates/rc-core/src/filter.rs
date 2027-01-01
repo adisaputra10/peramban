@@ -195,11 +195,15 @@ pub fn parse_cosmetic(raw: &str) -> Option<CosmeticRule> {
     {
         return None;
     }
+    // "~example.com##…" excludes a site, which the injected sheet cannot express.
+    if left.contains('~') {
+        return None;
+    }
     let domains = left
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.trim_start_matches('~').to_ascii_lowercase())
+        .map(|s| s.to_ascii_lowercase())
         .collect();
     Some(CosmeticRule {
         domains,
@@ -240,6 +244,10 @@ pub fn parse_rule(raw: &str) -> Option<FilterRule> {
         exception = true;
         rest = r;
     }
+    // Regular-expression rules are not supported.
+    if rest.len() > 1 && rest.starts_with('/') && rest.ends_with('/') {
+        return None;
+    }
     let mut third_party_only = false;
     let mut domains: Vec<String> = Vec::new();
     if let Some((body, opts)) = rest.rsplit_once('$') {
@@ -260,8 +268,32 @@ pub fn parse_rule(raw: &str) -> Option<FilterRule> {
                     domains.push(e);
                 }
             }
-            // Other options (script, image, etc.) are ignored: ignoring an
-            // option can only broaden a rule, never silently invent a block.
+            // Resource types (script, image, …) are not distinguished, so a
+            // rule limited to one applies to all. Anything else means "do not
+            // block the request" (popup, csp, removeparam, generichide, …) or
+            // inverts the rule; applying those as plain blocks breaks pages.
+            else if !matches!(
+                opt.to_ascii_lowercase().as_str(),
+                "script"
+                    | "image"
+                    | "stylesheet"
+                    | "css"
+                    | "xmlhttprequest"
+                    | "xhr"
+                    | "subdocument"
+                    | "frame"
+                    | "media"
+                    | "font"
+                    | "object"
+                    | "ping"
+                    | "websocket"
+                    | "other"
+                    | "all"
+                    | "important"
+                    | "match-case"
+            ) {
+                return None;
+            }
         }
     }
     if rest.is_empty() {
@@ -297,117 +329,100 @@ fn is_separator(c: char) -> bool {
     !c.is_ascii_alphanumeric() && !matches!(c, '-' | '.' | '%')
 }
 
-/// Match an EasyList pattern anchored at the start of `text`, returning the
-/// number of characters consumed. `*` matches anything; `^` matches one
-/// separator or the end of the string.
-fn prefix_match_end(pattern: &str, text: &str) -> Option<usize> {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let mut dp = vec![false; t.len() + 1];
-    dp[0] = true;
-    for pc in p {
-        let mut next = vec![false; t.len() + 1];
-        match pc {
-            '*' => {
-                let mut seen = false;
-                for i in 0..=t.len() {
-                    seen |= dp[i];
-                    next[i] = seen;
-                }
-            }
-            '^' => {
-                for i in 0..t.len() {
-                    if dp[i] && is_separator(t[i]) {
-                        next[i + 1] = true;
-                    }
-                }
-                if dp[t.len()] {
-                    next[t.len()] = true;
-                }
-            }
-            c => {
-                for i in 0..t.len() {
-                    if dp[i] && t[i].eq_ignore_ascii_case(&c) {
-                        next[i + 1] = true;
-                    }
-                }
-            }
-        }
-        dp = next;
-        if !dp.iter().any(|&b| b) {
-            return None;
+/// Match a `*`-free pattern piece at byte `at`, returning where it ends. `^`
+/// matches one separator, or the end of the string without consuming anything.
+fn piece_at(piece: &[u8], text: &[u8], mut at: usize) -> Option<usize> {
+    for &p in piece {
+        match (p, text.get(at)) {
+            (b'^', None) => {}
+            (b'^', Some(&c)) if is_separator(c as char) => at += 1,
+            (b'^', _) => return None,
+            (_, Some(&c)) if c == p => at += 1,
+            _ => return None,
         }
     }
-    (0..=t.len()).rev().find(|&i| dp[i])
+    Some(at)
 }
 
-fn prefix_match(pattern: &str, text: &str) -> bool {
-    prefix_match_end(pattern, text).is_some()
+/// Match an EasyList pattern at byte `start` of `text`. Runs for every rule on
+/// every request, so it works in place on the bytes of both strings. Taking
+/// each `*`-separated piece at its first match is enough for a glob.
+fn pattern_at(pattern: &str, text: &[u8], start: usize, to_end: bool) -> bool {
+    let mut pieces = pattern.split('*').map(str::as_bytes);
+    let Some(mut at) = piece_at(pieces.next().unwrap_or_default(), text, start) else {
+        return false;
+    };
+    let mut pieces = pieces.peekable();
+    if pieces.peek().is_none() {
+        return !to_end || at == text.len();
+    }
+    while let Some(piece) = pieces.next() {
+        let must_end = to_end && pieces.peek().is_none();
+        let hit = (at..=text.len())
+            .filter_map(|i| piece_at(piece, text, i))
+            .find(|&end| !must_end || end == text.len());
+        match hit {
+            Some(end) => at = end,
+            None => return false,
+        }
+    }
+    true
 }
 
 impl FilterRule {
     /// `site` is the top-level document host; `url` is the request URL.
     /// `third_party` is `None` when the engine does not report it.
     pub fn matches(&self, url: &str, site: Option<&str>, third_party: Option<bool>) -> bool {
-        let lower = url.to_ascii_lowercase();
-        if self.host_anchor {
-            // `||foo^` may begin at the host start or right after a separator
-            // (a subdomain boundary), never in the middle of a label.
-            let Some((_, after)) = lower.split_once("://") else {
-                return false;
-            };
-            if !prefix_match(&self.pattern, after)
-                && !after.char_indices().any(|(i, c)| {
-                    (c == '.' || is_separator(c))
-                        && prefix_match(&self.pattern, &after[i + c.len_utf8()..])
-                })
-            {
-                return false;
-            }
-        } else if self.start_anchor || self.end_anchor {
-            let matches_at = |i: usize| -> bool {
-                let suffix = &lower[i..];
-                match prefix_match_end(&self.pattern, suffix) {
-                    Some(used) => !self.end_anchor || used == suffix.chars().count(),
-                    None => false,
-                }
-            };
-            if self.start_anchor {
-                if !matches_at(0) {
-                    return false;
-                }
-            } else if !lower.char_indices().any(|(i, _)| matches_at(i)) {
-                return false;
-            }
-        } else if !lower
-            .char_indices()
-            .any(|(i, _)| prefix_match(&self.pattern, &lower[i..]))
-        {
+        self.matches_lower(&url.to_ascii_lowercase(), site, third_party)
+    }
+
+    /// [`FilterRule::matches`] for a URL that is already lower-case.
+    fn matches_lower(&self, url: &str, site: Option<&str>, third_party: Option<bool>) -> bool {
+        if self.third_party_only && third_party != Some(true) {
             return false;
         }
-        if self.third_party_only && third_party != Some(true) {
+        let text = url.as_bytes();
+        let hit = if self.host_anchor {
+            // `||foo^` may begin at the host start or at a subdomain boundary,
+            // never inside a label and never in the path or query: a search for
+            // "doubleclick.net" is not a request to doubleclick.net.
+            let Some(scheme) = url.find("://") else {
+                return false;
+            };
+            let rest = &url[scheme + 3..];
+            let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+            let user = authority.rfind('@').map_or(0, |i| i + 1);
+            let base = scheme + 3 + user;
+            std::iter::once(base)
+                .chain(
+                    authority[user..]
+                        .match_indices('.')
+                        .map(|(i, _)| base + i + 1),
+                )
+                .any(|i| pattern_at(&self.pattern, text, i, self.end_anchor))
+        } else if self.start_anchor {
+            pattern_at(&self.pattern, text, 0, self.end_anchor)
+        } else {
+            (0..=text.len()).any(|i| pattern_at(&self.pattern, text, i, self.end_anchor))
+        };
+        if !hit {
             return false;
         }
         if !self.domains.is_empty() {
             let Some(site) = site else { return false };
             let site = site.to_ascii_lowercase();
             let mut positive = false;
-            let mut excluded = false;
             for d in &self.domains {
                 if let Some(inc) = d.strip_prefix('~') {
                     if domain_matches(&site, inc) {
-                        excluded = true;
+                        return false;
                     }
-                } else {
-                    positive = true;
-                    if domain_matches(&site, d) {
-                        return true;
-                    }
+                } else if !positive {
+                    positive = domain_matches(&site, d);
                 }
             }
-            if excluded || positive {
-                return false;
-            }
+            // Only negative entries: the rule applies everywhere else.
+            return positive || self.domains.iter().all(|d| d.starts_with('~'));
         }
         true
     }
@@ -450,10 +465,18 @@ impl FilterList {
         site: Option<&str>,
         third_party: Option<bool>,
     ) -> Option<bool> {
+        let url = url.to_ascii_lowercase();
         let mut decision = None;
         for r in &self.rules {
-            if r.matches(url, site, third_party) {
-                decision = Some(!r.exception);
+            // Exceptions win wherever they are in the list.
+            if decision == Some(true) && !r.exception {
+                continue;
+            }
+            if r.matches_lower(&url, site, third_party) {
+                if r.exception {
+                    return Some(false);
+                }
+                decision = Some(true);
             }
         }
         decision
@@ -512,10 +535,7 @@ pub fn shields_path() -> PathBuf {
 }
 
 pub fn load_shields() -> Vec<SiteShield> {
-    std::fs::read_to_string(shields_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<SiteShield>>(&s).ok())
-        .unwrap_or_default()
+    crate::store::load_json(&shields_path())
 }
 
 pub fn save_shields(shields: &[SiteShield]) -> std::io::Result<()> {
@@ -532,11 +552,13 @@ pub fn toggle_shield(host: &str, shields: &mut Vec<SiteShield>) -> bool {
     }
     let prefs = crate::store::Prefs::load();
     let default_on = prefs.block_ads || prefs.block_trackers;
+    // Flip what is in effect now, which may come from a rule for the parent
+    // domain rather than from the default.
+    let next = !shield_enabled(shields, &host, default_on);
     if let Some(entry) = shields.iter_mut().find(|s| s.host == host) {
-        entry.enabled = !entry.enabled;
-        return entry.enabled;
+        entry.enabled = next;
+        return next;
     }
-    let next = !default_on;
     shields.push(SiteShield {
         host,
         enabled: next,
@@ -560,6 +582,29 @@ pub fn shield_enabled(shields: &[SiteShield], host: &str, default: bool) -> bool
 
 fn host_matches(rule: &str, site: &str) -> bool {
     site == rule || site.ends_with(&format!(".{rule}"))
+}
+
+/// Whether a request to `host` from a page on `site` leaves the site. Subdomains
+/// of one registrable domain belong together: sentry.io loading js.sentry.io is
+/// not tracking. Without a public-suffix list the registrable domain is taken as
+/// the last two labels, or three under short second levels like `co.uk`.
+pub fn is_third_party(host: &str, site: &str) -> bool {
+    fn registrable(host: &str) -> &str {
+        let mut dots = host.rmatch_indices('.').map(|(i, _)| i);
+        let (Some(tld), Some(second)) = (dots.next(), dots.next()) else {
+            return host;
+        };
+        let country = host.len() - tld - 1 == 2;
+        if country && tld - second - 1 <= 3 {
+            return dots.next().map_or(host, |i| &host[i + 1..]);
+        }
+        &host[second + 1..]
+    }
+    let is_ip = |h: &str| h.starts_with('[') || h.split('.').all(|p| p.parse::<u8>().is_ok());
+    if is_ip(host) || is_ip(site) {
+        return host != site;
+    }
+    !registrable(host).eq_ignore_ascii_case(registrable(site))
 }
 
 /// Decide whether a request should be blocked, honouring the shield and the
@@ -590,16 +635,10 @@ pub fn should_block(
     }
     let in_ads = builtin_ads().decision(url, top, third_party) == Some(true);
     let in_trackers = builtin_trackers().decision(url, top, third_party) == Some(true);
-    let custom = FilterList {
-        cosmetics: Vec::new(),
-        rules: filters
-            .rules
-            .iter()
-            .filter(|r| r.custom && !r.exception)
-            .cloned()
-            .collect(),
-    };
-    let in_custom = custom.decision(url, top, third_party) == Some(true);
+    let in_custom = filters
+        .rules
+        .iter()
+        .any(|r| r.custom && !r.exception && r.matches(url, top, third_party));
     (block_ads && (in_ads || in_custom)) || (block_trackers && (in_trackers || in_custom))
 }
 
@@ -626,9 +665,16 @@ pub const NETWORK_GUARD_JS: &str = r##"
     const except = new Set(active.filter(r => r.exception).map(r => r.selector));
     const selectors = active.filter(r => !r.exception && !except.has(r.selector)).map(r => r.selector);
     if (selectors.length) {
-      const st = document.createElement('style');
-      st.textContent = selectors.join(',') + '{display:none!important}';
-      (document.head || document.documentElement).appendChild(st);
+      // One rule per selector: a single unsupported selector would otherwise
+      // invalidate all of them.
+      const css = selectors.map(s => s + '{display:none!important}').join('\n');
+      const add = () => {
+        const st = document.createElement('style');
+        st.textContent = css;
+        (document.head || document.documentElement).appendChild(st);
+      };
+      if (document.documentElement) add();
+      else document.addEventListener('DOMContentLoaded', add, { once: true });
     }
   }
   if (!RULES.length) return;
@@ -640,14 +686,16 @@ pub const NETWORK_GUARD_JS: &str = r##"
   };
   const origFetch = window.fetch;
   if (origFetch) window.fetch = function (input, init) {
-    const u = typeof input === 'string' ? input : (input && input.url) || '';
-    if (blocked(u)) return Promise.reject(new TypeError('Blocked by RustChrome shield'));
+    if (blocked(input instanceof Request ? input.url : String(input))) return Promise.reject(new TypeError('Blocked by Peramban Web shield'));
     return origFetch.apply(this, arguments);
   };
   const ox = XMLHttpRequest.prototype.open;
   if (ox) XMLHttpRequest.prototype.open = function (m, u) {
-    if (blocked(String(u))) throw new TypeError('Blocked by RustChrome shield');
-    return ox.apply(this, arguments);
+    // open() does not throw for a reachable URL, so pages do not guard it. Point
+    // the request at something that fails like an offline tracker would.
+    const args = Array.from(arguments);
+    if (blocked(String(u))) args[1] = 'https://blocked.invalid/';
+    return ox.apply(this, args);
   };
   const patchSrc = (proto, prop) => {
     if (!proto) return;
@@ -728,10 +776,7 @@ pub fn zoom_path() -> PathBuf {
 }
 
 pub fn load_zooms() -> BTreeMap<String, f64> {
-    std::fs::read_to_string(zoom_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<BTreeMap<String, f64>>(&s).ok())
-        .unwrap_or_default()
+    crate::store::load_json(&zoom_path())
 }
 
 pub fn save_zooms(map: &BTreeMap<String, f64>) -> std::io::Result<()> {
@@ -801,6 +846,68 @@ mod tests {
     }
 
     #[test]
+    fn host_anchor_only_matches_the_host() {
+        let list = FilterList::from_static(&["||doubleclick.net^"]);
+        for url in [
+            "https://www.google.com/search?q=doubleclick.net",
+            "https://example.com/doubleclick.net/info",
+            "https://doubleclick.net.example.com/",
+        ] {
+            assert_eq!(list.decision(url, None, None), None, "{url}");
+        }
+        assert_eq!(
+            list.decision("https://user@ad.doubleclick.net:443/x", None, None),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn wildcards_and_anchors() {
+        let hit = |rule: &str, url: &str| parse_rule(rule).unwrap().matches(url, None, None);
+        assert!(hit("/banner/*/img^", "https://a.test/banner/foo/img?x"));
+        assert!(!hit("/banner/*/img^", "https://a.test/banner/foo/imgs"));
+        assert!(hit("|https://a.test/*.js|", "https://a.test/x.js/y.js"));
+        assert!(!hit("|https://a.test/*.js|", "https://a.test/x.js?v=1"));
+        assert!(!hit("|http://a.test", "https://x.test/?u=http://a.test"));
+        assert!(hit("||a.test/x|", "https://a.test/x"));
+        assert!(!hit("||a.test/x|", "https://a.test/xy"));
+    }
+
+    #[test]
+    fn rules_with_unsupported_options_are_skipped() {
+        assert!(parse_rule("||cdn.test^$script,third-party").is_some());
+        for rule in [
+            "||cdn.test^$popup",
+            "||cdn.test^$~third-party",
+            "@@||cdn.test^$generichide",
+            "/ads[0-9]+/",
+        ] {
+            assert!(parse_rule(rule).is_none(), "{rule}");
+        }
+        assert!(parse_cosmetic("~example.com##.promo").is_none());
+    }
+
+    #[test]
+    fn subdomains_are_first_party() {
+        assert!(!is_third_party("js.sentry.io", "sentry.io"));
+        assert!(!is_third_party("static.bbc.co.uk", "www.bbc.co.uk"));
+        assert!(is_third_party("a.co.uk", "b.co.uk"));
+        assert!(is_third_party("sentry.io", "example.com"));
+        assert!(is_third_party("10.0.0.1", "10.0.0.2"));
+    }
+
+    #[test]
+    fn shield_can_be_switched_back_on_for_a_subdomain() {
+        let mut shields = vec![SiteShield {
+            host: "example.com".into(),
+            enabled: false,
+        }];
+        assert!(toggle_shield("www.example.com", &mut shields));
+        assert!(shield_enabled(&shields, "www.example.com", true));
+        assert!(!shield_enabled(&shields, "example.com", true));
+    }
+
+    #[test]
     fn domain_option_limits_rule() {
         let list = FilterList::from_static(&["||cdn.test/a.js$domain=news.test"]);
         assert_eq!(
@@ -817,6 +924,12 @@ mod tests {
     fn exceptions_win_over_blocks() {
         let mut list = FilterList::from_static(&["||ads.test^"]);
         list.add(parse_rule("@@||ads.test/allowed").unwrap());
+        assert_eq!(
+            list.decision("https://ads.test/allowed", None, None),
+            Some(false)
+        );
+        // Also when the exception comes first.
+        let list = FilterList::from_static(&["@@||ads.test/allowed", "||ads.test^"]);
         assert_eq!(
             list.decision("https://ads.test/allowed", None, None),
             Some(false)

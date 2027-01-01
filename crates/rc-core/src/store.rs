@@ -6,14 +6,36 @@
 //! rewriting `prefs.json` with only the keys it happened to know about.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{data_dir, SEARCH_ENGINES};
 
-fn write_atomic(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
+/// Write through a temp file. The data is flushed before the rename, otherwise
+/// a power cut can leave an empty file under the real name.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, path)
+}
+
+/// Read a JSON file, falling back to the default. A file that exists but does
+/// not parse is copied to `<name>.corrupt` first: the next save would otherwise
+/// overwrite data the user may still be able to rescue.
+pub(crate) fn load_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(bytes) = std::fs::read(path) else {
+        return T::default();
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(_) => {
+            let _ = std::fs::copy(path, path.with_extension("corrupt"));
+            T::default()
+        }
+    }
 }
 
 // ---------------------------------------------------------------- preferences
@@ -103,12 +125,9 @@ impl Prefs {
     }
 
     pub fn load() -> Self {
-        let mut p: Prefs = std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        if !SEARCH_ENGINES.iter().any(|e| e.0 == p.engine) {
-            p.engine = SEARCH_ENGINES[0].0.to_string();
+        let mut p: Prefs = load_json(&Self::path());
+        if !p.knows_engine(&p.engine) {
+            p.engine = Self::default().engine;
         }
         if !crate::themes::known(&p.theme) {
             p.theme = crate::themes::DEFAULT_ID.to_string();
@@ -120,6 +139,26 @@ impl Prefs {
     pub fn save(&self) -> std::io::Result<()> {
         let s = serde_json::to_string_pretty(self)?;
         write_atomic(&Self::path(), s.as_bytes())
+    }
+
+    /// Whether `id` is a built-in or user-defined search engine.
+    pub fn knows_engine(&self, id: &str) -> bool {
+        SEARCH_ENGINES.iter().any(|e| e.0 == id) || self.engines.iter().any(|e| e.id == id)
+    }
+
+    /// Display name of the active search engine.
+    pub fn engine_label(&self) -> &str {
+        SEARCH_ENGINES
+            .iter()
+            .find(|e| e.0 == self.engine)
+            .map(|e| e.1)
+            .or_else(|| {
+                self.engines
+                    .iter()
+                    .find(|e| e.id == self.engine)
+                    .map(|e| e.label.as_str())
+            })
+            .unwrap_or("Search")
     }
 
     /// Resolve a search template, honouring custom engines.
@@ -137,6 +176,12 @@ impl Prefs {
     /// the registry falls back to the default for unknown ids.
     pub fn palette(&self) -> crate::themes::Palette {
         crate::themes::resolve(&self.theme).palette
+    }
+
+    /// Whether browsing data is wiped when the browser closes. A Standard
+    /// Session (`keep_session`) is never wiped.
+    pub fn clear_on_exit(&self) -> bool {
+        !self.keep_session && self.autoclear
     }
 
     /// Read one setting by the name the UI uses. `None` means "no such key",
@@ -198,7 +243,7 @@ impl Prefs {
             }
             "engine" => {
                 if let Some(id) = value.as_str() {
-                    if SEARCH_ENGINES.iter().any(|e| e.0 == id) {
+                    if self.knows_engine(id) {
                         self.engine = id.to_string();
                     }
                 }
@@ -223,10 +268,7 @@ pub fn bookmarks_path() -> PathBuf {
 }
 
 pub fn load_bookmarks() -> Vec<Bookmark> {
-    std::fs::read_to_string(bookmarks_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<Bookmark>>(&s).ok())
-        .unwrap_or_default()
+    load_json(&bookmarks_path())
 }
 
 pub fn save_bookmarks(items: &[Bookmark]) -> std::io::Result<()> {
@@ -310,8 +352,15 @@ pub fn sanitize_filename(raw: &str) -> String {
     if RESERVED.contains(&stem.as_str()) {
         s = format!("_{s}");
     }
+    // Shorten the stem, not the end: losing ".pdf" makes the file unopenable.
     if s.chars().count() > 120 {
-        s = s.chars().take(120).collect();
+        let (stem, ext) = match s.rsplit_once('.') {
+            Some((stem, ext)) if ext.chars().count() <= 10 => (stem, format!(".{ext}")),
+            _ => (s.as_str(), String::new()),
+        };
+        let keep = 120 - ext.chars().count();
+        let stem: String = stem.chars().take(keep).collect();
+        s = format!("{}{ext}", stem.trim_end_matches(['.', ' ']));
     }
     s
 }
@@ -319,6 +368,43 @@ pub fn sanitize_filename(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_engine_can_be_selected() {
+        let mut p = Prefs::default();
+        p.engines.push(crate::features::CustomEngine {
+            id: "custom-mine".into(),
+            label: "Mine".into(),
+            template: "https://s.test/?q={q}".into(),
+        });
+        p.set_json("engine", &serde_json::json!("custom-mine"));
+        assert_eq!(p.engine, "custom-mine");
+        assert_eq!(p.engine_label(), "Mine");
+        assert_eq!(p.template_for(&p.engine), "https://s.test/?q={q}");
+        p.set_json("engine", &serde_json::json!("nope"));
+        assert_eq!(p.engine, "custom-mine");
+    }
+
+    #[test]
+    fn corrupt_json_is_backed_up() {
+        let dir = std::env::temp_dir().join(format!("rc-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bookmarks.json");
+        std::fs::write(&path, b"[{broken").unwrap();
+        assert!(load_json::<Vec<Bookmark>>(&path).is_empty());
+        assert_eq!(
+            std::fs::read(dir.join("bookmarks.corrupt")).unwrap(),
+            b"[{broken"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn long_names_keep_their_extension() {
+        let out = sanitize_filename(&format!("{}.pdf", "a".repeat(300)));
+        assert_eq!(out.chars().count(), 120);
+        assert!(out.ends_with(".pdf"));
+    }
 
     #[test]
     fn prefs_roundtrip_keeps_unrelated_keys() {
@@ -374,6 +460,17 @@ mod tests {
 
         assert_eq!(p.get_f64("zoom"), Some(1.0));
         assert_eq!(p.get_f64("nonsense"), None);
+    }
+
+    #[test]
+    fn standard_session_is_not_cleared_on_exit() {
+        let mut p = Prefs::default();
+        assert!(p.clear_on_exit());
+        p.keep_session = true;
+        assert!(!p.clear_on_exit());
+        p.keep_session = false;
+        p.autoclear = false;
+        assert!(!p.clear_on_exit());
     }
 
     #[test]

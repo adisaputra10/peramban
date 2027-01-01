@@ -1,6 +1,6 @@
-# RustChrome for Windows
+# Peramban Web for Windows
 
-Windows build of RustChrome: a native Win32 window driving the WebView2
+Windows build of Peramban Web: a native Win32 window driving the WebView2
 (Chromium) engine through the Microsoft Edge WebView2 Runtime. The Linux
 GTK3/WebKitGTK build is unchanged and still lives in this repository's root
 package.
@@ -18,13 +18,13 @@ as a working browser shell under active development, not a finished product.
 
 The WebView2 Runtime is a shared Windows component that supplies the Chromium
 engine; it is **not** the Microsoft Edge browser, and Edge does not need to be
-installed or running for RustChrome to work. RustChrome does not bundle Chromium
+installed or running for Peramban Web to work. Peramban Web does not bundle Chromium
 and cannot replace the engine with a pure-Rust one; both shells use the
 platform's web engine by design.
 
 The runtime is preinstalled on Windows 11 and on Windows 10 1803+ with the
 November 2022 update, but it is **not** guaranteed on clean Windows 10, LTSC
-or Windows Server installs. RustChrome checks for it at startup and shows an
+or Windows Server installs. Peramban Web checks for it at startup and shows an
 actionable message instead of crashing if it is missing.
 
 If it is missing, either run
@@ -33,11 +33,11 @@ If it is missing, either run
 Authenticode signature, and installs the matching runtime silently without
 installing Edge), or download the Evergreen Bootstrapper from
 <https://developer.microsoft.com/microsoft-edge/webview2/> and run it, then
-start RustChrome again.
+start Peramban Web again.
 
 The Evergreen Runtime updates through Microsoft's Edge Updater component, not
-through the Edge browser itself. RustChrome cannot pin its version; a Chromium
-update can change rendering and fingerprint behaviour without a RustChrome
+through the Edge browser itself. Peramban Web cannot pin its version; a Chromium
+update can change rendering and fingerprint behaviour without a Peramban Web
 release.
 
 ## Install (portable)
@@ -113,7 +113,7 @@ site data never touch disk and a crash cannot leak a session. On top of that:
 * general autofill and password saving disabled;
 * anti-fingerprinting: Chromium UA override (not a Firefox string — an
   engine/UA mismatch is a fingerprint by itself), pinned screen size, DPR, core
-  count, memory, language, UTC clock, canvas readback noise, WebGL context denied
+  count, memory, language, UTC clock (Strict), canvas readback noise, WebGL context denied
   and renderer strings masked, `RTCPeerConnection` removed, `userAgentData`
   pinned;
 * "New identity" clears the profile and restarts with one tab.

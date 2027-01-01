@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo-512.png" width="104" alt="RustChrome logo">
+  <img src="assets/logo-512.png" width="104" alt="Peramban Web logo">
 </p>
 
-<h1 align="center">RustChrome</h1>
+<h1 align="center">Peramban Web</h1>
 
 <p align="center">
   <b>A fast, private, Chrome‑familiar browser — written in Rust, shipped as one small binary.</b><br>
@@ -17,8 +17,16 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="RustChrome" width="920">
+  <img src="docs/screenshot.png" alt="Peramban Web" width="920">
 </p>
+
+---
+
+> **About this repository.** Peramban Web is a fork of [RustChrome/RustChrome](https://github.com/RustChrome/RustChrome)
+> with extra stability fixes. There are no packaged downloads here yet: the release
+> links below go to the original project and do **not** contain these fixes, so
+> [build from source](docs/WINDOWS.md) to get them. Website: [adisaputra10.github.io/peramban](https://adisaputra10.github.io/peramban/) (Indonesian).
+> The program file (`rustchrome`) and the data folder (`RustChrome`) keep their original names.
 
 ---
 
@@ -26,7 +34,7 @@
 
 Chrome's interface, without Chrome's appetite for your data.
 
-RustChrome gives you the browser you already know how to use — tabs, omnibox, bookmarks,
+Peramban Web gives you the browser you already know how to use — tabs, omnibox, bookmarks,
 a familiar toolbar — and pairs it with a privacy posture you usually have to install
 a dozen extensions to approach. It's a single small binary on top of your system's
 web engine (WebKitGTK on Linux, WebView2/Chromium on Windows), starts quickly,
@@ -59,7 +67,7 @@ Most browsers sell you privacy as a settings page. Here it's the state the brows
 boots into.
 
 **One generic machine, every session.** A fixed 1280×800 screen, 1× pixel ratio,
-2 cores, 4 GB RAM, English-only, UTC clock, zero plugins, canvas reads salted with
+2 cores, 4 GB RAM, English-only, zero plugins, canvas reads salted with
 per‑session noise (stable while the session lasts, different every launch, so the salt
 cannot be used to recognise you next time), WebGL and WebRTC neutralised in **Strict
 mode**, media devices closed, every permission prompt denied. The user agent matches the
@@ -83,11 +91,11 @@ statistics". The only connections made are the pages you ask for.
 
 ---
 
-![RustChrome on Windows 11](docs/screenshot-windows.png)
+![Peramban Web on Windows 11](docs/screenshot-windows.png)
 
 ### Install
 
-New users can start at the [landing page](https://rustchrome.github.io/RustChrome/)
+New users can start at the [landing page](https://adisaputra10.github.io/peramban/)
 or the [setup guide](docs/SETUP.md). The browser also opens a first-run
 setup tab automatically; reopen it from ⋮ → First-run setup. Troubleshooting and known issues live in the
 **[wiki](https://github.com/RustChrome/RustChrome/wiki)**.

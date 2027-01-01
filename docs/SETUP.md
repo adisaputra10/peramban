@@ -1,10 +1,10 @@
-# Set up RustChrome 0.3.0
+# Set up Peramban Web 0.3.0
 
 On first launch the browser opens `about:rustchrome-setup`, a quick-start page
 that shows your current theme, search engine, session mode and privacy setting
 and points to the real controls. Reopen it from ⋮ → First-run setup.
 
-The public landing page is https://rustchrome.github.io/RustChrome/.
+The public landing page is https://adisaputra10.github.io/peramban/.
 
 New here? Start at the [landing page](../site/index.html) or follow the short
 paths below. Builds are attached to the GitHub release tagged `v0.3.0`.

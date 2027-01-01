@@ -1,6 +1,6 @@
-# Contributing to RustChrome
+# Contributing to Peramban Web
 
-RustChrome is a small browser with a small surface area, on purpose. The fastest
+Peramban Web is a small browser with a small surface area, on purpose. The fastest
 way to get a change merged is to keep it that way.
 
 ## Before you start
@@ -109,7 +109,7 @@ Anything touching fingerprinting, permissions, storage or session cleanup needs:
 3. Proof it does not break ordinary sites (see the compatibility run in
    `.github/workflows/qa.yml`).
 
-Do not claim anonymity. RustChrome does not provide it.
+Do not claim anonymity. Peramban Web does not provide it.
 
 ## Commits and pull requests
 

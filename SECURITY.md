@@ -1,6 +1,6 @@
 # Security policy
 
-RustChrome is a browser. It renders untrusted content from the internet, so
+Peramban Web is a browser. It renders untrusted content from the internet, so
 memory-safety and sandbox assumptions matter, and a report is welcome even when
 it turns out to be a false alarm.
 

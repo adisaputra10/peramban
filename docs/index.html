@@ -1,80 +1,166 @@
 <!doctype html>
-<html lang="en">
+<html lang="id">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RustChrome — a fast, private browser</title>
+<title>Peramban Web</title>
+<meta name="description" content="Peramban kecil berbasis Rust untuk Windows dan Linux, dengan pemblokir pelacak bawaan dan tab yang tidur otomatis.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>
-  :root { color-scheme: light dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
-         background: #f7f8fa; color: #202124; }
-  @media (prefers-color-scheme: dark) {
-    body { background: #16181c; color: #e8eaed; }
-    .card { background: #202124 !important; }
-    code, pre { background: #2a2c30 !important; }
-  }
-  header, main, footer { max-width: 880px; margin: 0 auto; padding: 0 20px; }
-  header { padding-top: 56px; text-align: center; }
-  .logo { font-size: 44px; font-weight: 700; letter-spacing: -1px; }
-  .logo span { color: #e8833a; }
-  .tagline { font-size: 19px; opacity: .8; }
-  .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin: 28px 0; }
-  a.button { padding: 11px 20px; border-radius: 8px; background: #1a73e8; color: #fff;
-             text-decoration: none; font-weight: 600; }
-  a.button.secondary { background: #5f6368; }
-  .card { background: #fff; border-radius: 12px; padding: 20px 24px; margin: 18px 0;
-          box-shadow: 0 1px 3px rgba(0,0,0,.08); }
-  h2 { font-size: 21px; margin-top: 0; }
-  code, pre { background: #eef0f3; padding: 2px 5px; border-radius: 4px; }
-  pre { padding: 12px 14px; overflow-x: auto; }
-  li { margin: 6px 0; }
-  footer { text-align: center; padding: 36px 20px 60px; opacity: .7; font-size: 14px; }
+  /* No web fonts, scripts or trackers: the page loads nothing from third parties. */
+  :root { color-scheme: light dark;
+    --bg: light-dark(#ffe3dc, #1c1512); --ink: light-dark(#1a1817, #f7e9e4);
+    --panel: light-dark(#fff6f3, #2a201c); --line: light-dark(#d9b5ab, #55433c);
+    --main: light-dark(#0d7680, #4fc0ca); --other: light-dark(#990f3d, #f0789c);
+    --deep: #0b4f57; }
+  * { box-sizing: border-box; min-width: 0; }
+  html { scroll-padding-top: 24px; }
+  body { margin: 0; background: var(--bg); color: var(--ink); overflow-x: clip;
+    font: 17px/1.55 "Libre Franklin", "Segoe UI", system-ui, -apple-system, sans-serif; }
+  .band { padding: clamp(32px, 5vw, 68px) max(5vw, 16px); }
+  .in { max-width: 1160px; margin: 0 auto; }
+  h1, h2 { line-height: 1.08; font-weight: 800; letter-spacing: -.02em; margin: 0 0 16px; text-wrap: balance; }
+  h1 { font-size: clamp(34px, 5.2vw, 52px); }
+  h2 { font-size: clamp(26px, 3.4vw, 36px); }
+  h3 { font-size: 19px; margin: 0 0 6px; }
+  p { margin: 0 0 14px; max-width: 66ch; }
+  a { color: var(--main); }
+  a:focus-visible, pre:focus-visible { outline: 3px solid var(--other); outline-offset: 3px; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: center; padding: 14px max(5vw, 16px); }
+  nav a { color: inherit; text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; }
+  nav a:hover { text-decoration: underline; }
+  nav .brand { font-weight: 800; font-size: 20px; gap: 10px; margin-right: auto; }
+  .hero { padding-top: clamp(16px, 3vw, 36px); }
+  .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(28px, 5vw, 64px); align-items: center; }
+  .btns { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
+  .btn { background: var(--deep); color: #fff; padding: 11px 20px; border-radius: 4px; font-weight: 700; text-decoration: none; }
+  .btn.alt { background: none; color: inherit; box-shadow: inset 0 0 0 2px currentColor; }
+  figure { margin: 0; }
+  figcaption, .note { font-size: 15px; }
+  figcaption { margin-bottom: 18px; font-weight: 700; font-size: 18px; }
+  .pair { margin-bottom: 20px; }
+  .pair > span { display: block; font-size: 15px; margin-bottom: 5px; }
+  .bar { height: 46px; margin-bottom: 4px; display: flex; align-items: center; gap: 10px; white-space: nowrap; font-weight: 700; }
+  .bar i { display: block; height: 100%; flex: none; background: var(--other); }
+  .bar.rc i { background: var(--main); }
+  .bar b { font-weight: 400; font-size: 15px; }
+  .panel { background: var(--panel); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 11px 0 11px 12px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  td:nth-child(3) { font-weight: 800; color: var(--main); }
+  ul { margin: 0; padding-left: 20px; } li { margin-bottom: 9px; }
+  .feat { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 30px 44px; margin-top: 28px; }
+  .feat p { margin: 0; }
+  .deep { background: var(--deep); color: #fff; } .deep a { color: #fff; }
+  pre { background: #06343a; color: #fff; padding: 16px; margin: 0 0 16px; overflow-x: auto; border-radius: 4px;
+    font: 15px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  footer p { max-width: 80ch; font-size: 15px; }
+  @media (max-width: 760px) { .cols, .feat { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 480px) { table { font-size: 14px; } nav .brand { width: 100%; } }
 </style>
 </head>
 <body>
-<header>
-  <div class="logo">Rust<span>Chrome</span></div>
-  <p class="tagline">A small, privacy-first browser written in Rust.<br>
-     No telemetry. No accounts. No sync servers. MIT licensed.</p>
-  <div class="actions">
-    <a class="button" href="https://github.com/RustChrome/RustChrome/releases/tag/v0.3.0">Download 0.3.0</a>
-    <a class="button secondary" href="https://github.com/RustChrome/RustChrome">Source on GitHub</a>
-  </div>
-</header>
+<nav>
+  <a class="brand" href="#top"><img src="icon.svg" width="30" height="30" alt="">Peramban Web</a>
+  <a href="#ukuran">Pengukuran</a><a href="#fitur">Fitur</a><a href="#batasan">Batasan</a><a href="#pasang">Pasang</a>
+  <a href="https://github.com/adisaputra10/peramban">GitHub</a>
+</nav>
 
-<main>
-  <div class="card">
-    <h2>Set up in one command</h2>
-    <p><strong>Linux (x86_64)</strong> — installs the verified 0.3.0 tarball and a desktop entry:</p>
-    <pre>curl -fsSL https://raw.githubusercontent.com/RustChrome/RustChrome/development/scripts/setup-linux.sh | bash</pre>
-    <p><strong>Windows (x64 / ARM64)</strong> — in PowerShell, verifies and installs the portable zip for your CPU:</p>
-    <pre>irm https://raw.githubusercontent.com/RustChrome/RustChrome/development/scripts/setup-windows.ps1 | iex</pre>
-    <p>If the WebView2 Runtime is missing, run the script with <code>-InstallWebView2</code> (WebView2 is a shared Windows component, not the Edge browser).</p>
-    <p>Full guide: <a href="https://github.com/RustChrome/RustChrome/blob/development/docs/SETUP.md">docs/SETUP.md</a>.</p>
+<header class="band hero" id="top"><div class="in cols">
+  <div>
+    <h1>Sepuluh tab terbuka, RAM 65% lebih kecil dari Chrome</h1>
+    <p>Peramban Web adalah peramban kecil berbasis Rust untuk Windows dan Linux. Pelacak diblokir sejak awal, iklan bisa ikut diblokir lewat satu setelan, dan tab yang tidak dipakai ditidurkan otomatis.</p>
+    <div class="btns"><a class="btn" href="#pasang">Cara memasang</a><a class="btn alt" href="https://github.com/adisaputra10/peramban">Lihat kode sumber</a></div>
   </div>
+  <figure>
+    <figcaption>RAM yang dipakai, dalam MB</figcaption>
+    <div class="pair"><span>10 tab</span>
+      <div class="bar"><i style="width:68%"></i>2.628 <b>Chrome</b></div>
+      <div class="bar rc"><i style="width:23.6%"></i>912 <b>Peramban Web</b></div></div>
+    <div class="pair"><span>1 tab (detik.com)</span>
+      <div class="bar"><i style="width:26.8%"></i>1.036 <b>Chrome</b></div>
+      <div class="bar rc"><i style="width:10.3%"></i>399 <b>Peramban Web</b></div></div>
+    <p class="note">Rata-rata 3 putaran di satu laptop Windows 11, profil kosong. Keduanya memakai setelan bawaan; Chrome tanpa pemblokir apa pun.</p>
+  </figure>
+</div></header>
 
-  <div class="card">
-    <h2>What you get</h2>
+<section class="band panel" id="ukuran"><div class="in cols" style="align-items:start">
+  <div>
+    <h2>Hemat di banyak tab, setara di YouTube</h2>
+    <table>
+      <thead><tr><th>Ukuran</th><th>Chrome</th><th>Peramban Web</th></tr></thead>
+      <tbody>
+        <tr><td>Memori dipesan, 10 tab</td><td>3.206 MB</td><td>1.710 MB</td></tr>
+        <tr><td>CPU saat diam, 10 tab</td><td>15%</td><td>3,6%</td></tr>
+        <tr><td>Jumlah proses, 10 tab</td><td>61</td><td>23</td></tr>
+        <tr><td>RAM, satu video YouTube</td><td>718 MB</td><td>745 MB</td></tr>
+      </tbody>
+    </table>
+    <p class="note" style="margin-top:12px">CPU dihitung dari satu core. Angka YouTube adalah rata-rata 2 putaran pada 720p.</p>
+  </div>
+  <div>
+    <h3>Cara membaca angka ini</h3>
     <ul>
-      <li>Tabs, omnibox, bookmarks and a familiar toolbar</li>
-      <li>Platform engine: WebKitGTK on Linux, WebView2 on Windows</li>
-      <li>Themes, per-tab zoom, find in page, session restore</li>
-      <li>Choice of search engines — including GronnFalk</li>
-      <li>Small binary, no background services</li>
+      <li>Di Windows, mesin halamannya sama-sama Chromium (lewat WebView2). Selisihnya kemungkinan besar berasal dari pemblokir pelacak dan tab yang ditidurkan.</li>
+      <li>Lima dari sepuluh situs uji adalah situs berita. Di situs tanpa iklan, selisihnya akan lebih kecil.</li>
+      <li>Sebagian memori tab yang tidur dipindahkan keluar dari RAM. Selisih memori yang dipesan, 47%, adalah patokan yang lebih hati-hati.</li>
     </ul>
+    <p style="margin-top:14px"><a href="https://github.com/adisaputra10/peramban/blob/main/docs/PERFORMANCE.md">Metode pengukuran lengkap</a></p>
   </div>
+</div></section>
 
-  <div class="card">
-    <h2>What's new in 0.3.0</h2>
-    <p>The bookmarks page now escapes untrusted titles and URLs and only links to
-       HTTP(S) addresses — a security fix from PR #17. New installers and this
-       landing page make first-run setup simple.</p>
-    <p><a href="https://github.com/RustChrome/RustChrome/blob/development/docs/releases/0.3.0.md">Release notes</a> ·
-       <a href="https://github.com/RustChrome/RustChrome/blob/development/docs/PRIVACY.md">Privacy, honestly</a> ·
-       <a href="https://github.com/RustChrome/RustChrome/blob/development/docs/QA.md">Known issues</a></p>
+<section class="band" id="fitur"><div class="in">
+  <h2>Yang sudah ada di dalamnya</h2>
+  <div class="feat">
+    <div><h3>Pemblokir pelacak dan iklan</h3><p>Pelacak diblokir sejak awal. Pemblokir iklan tinggal dinyalakan di setelan, dan keduanya bisa dimatikan per situs.</p></div>
+    <div><h3>Tab yang tidur</h3><p>Di Windows, tab latar belakang ditidurkan. Tab yang memutar suara tetap berjalan.</p></div>
+    <div><h3>Sesi pribadi</h3><p>Secara bawaan, cookie dan data situs dihapus saat peramban ditutup. Tidak ada berkas riwayat.</p></div>
+    <div><h3>Tanpa telemetri</h3><p>Tidak ada analitik, akun, atau laporan otomatis ke server kami.</p></div>
+    <div><h3>Tampilan yang akrab</h3><p>Tab, kolom alamat, bookmark, cari di halaman, pencarian tab, dan enam tema.</p></div>
+    <div><h3>Userscript</h3><p>Tambahkan berkas <code>.js</code> sendiri untuk mengubah halaman web.</p></div>
   </div>
-</main>
-<footer>RustChrome · MIT · Built with Rust</footer>
+</div></section>
+
+<section class="band panel" id="batasan"><div class="in cols" style="align-items:start">
+  <div>
+    <h2>Yang perlu Anda tahu sebelum pindah</h2>
+    <p>Peramban Web masih muda. Simpan peramban lama Anda untuk hal-hal di daftar ini.</p>
+  </div>
+  <ul>
+    <li>Ekstensi Chrome belum didukung, dan belum ada pengelola kata sandi.</li>
+    <li>Tidak ada sinkronisasi akun Google.</li>
+    <li>Halaman di tab yang tidur, misalnya obrolan web, bisa terlambat memberi notifikasi.</li>
+    <li>Dalam uji otomatis, video YouTube kadang gagal mulai. Penyebabnya belum dipastikan.</li>
+    <li>Perbaikan terbaru untuk Linux sudah lolos pemeriksaan kode, tetapi belum dicoba langsung di Linux.</li>
+    <li>Perlindungan privasinya bukan anonimitas: alamat IP Anda tetap terlihat.</li>
+  </ul>
+</div></section>
+
+<section class="band deep" id="pasang"><div class="in cols" style="align-items:start">
+  <div>
+    <h2>Pasang dari kode sumber</h2>
+    <p>Versi siap unduh belum tersedia di repo ini. Untuk sekarang, Anda perlu <a href="https://rustup.rs">Rust</a> dan Git.</p>
+    <p>Windows 10/11 juga memerlukan WebView2 Runtime (sudah ada di Windows 11) dan C++ Build Tools. Linux memerlukan GTK 3 dan WebKitGTK 4.1.</p>
+    <p><a href="https://github.com/adisaputra10/peramban/blob/main/docs/WINDOWS.md">Panduan Windows</a></p>
+  </div>
+  <div>
+    <h3>Windows</h3>
+    <pre tabindex="0">git clone https://github.com/adisaputra10/peramban
+cd peramban
+cargo build --release -p rustchrome-win
+.\target\release\rustchrome.exe</pre>
+    <h3>Linux</h3>
+    <pre tabindex="0">git clone https://github.com/adisaputra10/peramban
+cd peramban
+cargo build --release
+./target/release/rustchrome</pre>
+  </div>
+</div></section>
+
+<footer class="band"><div class="in">
+  <p>Repo ini adalah turunan dari <a href="https://github.com/RustChrome/RustChrome">RustChrome/RustChrome</a>, karya para kontributor RustChrome, dengan perbaikan kestabilan tambahan. <a href="https://github.com/adisaputra10/peramban/blob/main/LICENSE">Lisensi MIT</a>.</p>
+  <p>Proyek ini tidak berafiliasi dengan Google. Chrome adalah merek dagang Google LLC.</p>
+</div></footer>
 </body>
 </html>

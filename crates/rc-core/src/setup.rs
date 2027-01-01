@@ -6,11 +6,11 @@ use crate::store::Prefs;
 /// real controls instead of duplicating them in a second settings UI.
 pub fn setup_html(prefs: &Prefs) -> String {
     let theme = crate::themes::resolve(&prefs.theme).label;
-    let engine = crate::SEARCH_ENGINES
-        .iter()
-        .find(|e| e.0 == prefs.engine)
-        .map(|e| e.1)
-        .unwrap_or(prefs.engine.as_str());
+    // User-defined engine names are free text.
+    let engine = prefs
+        .engine_label()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;");
     let session = if prefs.keep_session {
         "Standard · keeps logins"
     } else {
@@ -19,7 +19,7 @@ pub fn setup_html(prefs: &Prefs) -> String {
     let fp = if prefs.antifp { "On" } else { "Off" };
 
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>Welcome to RustChrome</title><style>
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>Welcome to Peramban Web</title><style>
 *{{box-sizing:border-box}}
 body{{margin:0;min-height:100vh;font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;color:#202124;
  background:radial-gradient(circle at 12% 10%,#d7e7ff 0,transparent 38%),radial-gradient(circle at 88% 8%,#ffe6d5 0,transparent 34%),linear-gradient(160deg,#f8faff,#eef1f7);
@@ -47,7 +47,7 @@ code{{background:#f1f3f7;padding:2px 6px;border-radius:5px;font-size:13px}}
 @media(max-width:620px){{.badges{{grid-template-columns:1fr 1fr}}}}
 @media(prefers-color-scheme:dark){{body{{color:#e8eaed;background:#12141a}}.panel,.badge{{background:#202124;border-color:#30343b}}.badge b{{color:#e8eaed}}.step span{{color:#9aa0a6}}.step{{border-color:#30343b}}code{{background:#2a2c30}}}}
 </style></head><body><div class="wrap">
-<div class="hero"><div class="brand"><span class="dot"></span>RustChrome · quick start</div>
+<div class="hero"><div class="brand"><span class="dot"></span>Peramban Web · quick start</div>
 <h1>Welcome aboard</h1><p>Everything you need for a calm, private first session — about 30 seconds.</p></div>
 <div class="panel">
 <div class="badges">
@@ -61,7 +61,7 @@ code{{background:#f1f3f7;padding:2px 6px;border-radius:5px;font-size:13px}}
 <div class="step"><div class="num">2</div><div><b>Choose search</b><span>⋮ → Search engine. New tabs follow your choice.</span></div></div>
 <div class="step"><div class="num">3</div><div><b>Session</b><span>⋮ → Private or Standard. Private clears data on exit.</span></div></div>
 <div class="step"><div class="num">4</div><div><b>Bookmarks & privacy</b><span>Type <code>about:rustchrome-bookmarks</code> or <code>about:rustchrome-privacy</code>.</span></div></div>
-<a class="cta" href="https://github.com/RustChrome/RustChrome/blob/main/docs/SETUP.md">Full setup guide →</a>
+<a class="cta" href="https://github.com/adisaputra10/peramban/blob/main/docs/SETUP.md">Full setup guide →</a>
 </div></div></body></html>"#,
         theme = theme,
         engine = engine,

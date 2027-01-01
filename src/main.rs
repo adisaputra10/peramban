@@ -1,4 +1,4 @@
-// RustChrome v0.3.0 — Chrome-look browser shell in Rust (GTK3 + WebKitGTK).
+// Peramban Web v0.3.0 — Chrome-look browser shell in Rust (GTK3 + WebKitGTK).
 // Tabs, omnibox with a selectable search engine, bookmarks bar, find-in-page,
 // zoom, downloads.
 
@@ -10,17 +10,17 @@ use gtk::{
 };
 use rc_core::filter::{self, FilterList, SiteShield};
 use rc_core::privacy::{antifp_js, SessionSeed};
-use serde::{Deserialize, Serialize};
+use rc_core::store::Bookmark;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use webkit2gtk::{
     CookieAcceptPolicy, CookieManagerExt, DownloadExt, FindControllerExt, LoadEvent,
-    NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType,
-    SettingsExt, URIRequestExt, UserContentInjectedFrames, UserContentManager,
-    UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext, WebContextExt, WebView,
-    WebViewExt, WebsiteDataManagerExt,
+    NavigationPolicyDecision, NavigationPolicyDecisionExt, NetworkError, PolicyDecisionExt,
+    PolicyDecisionType, PolicyError, SettingsExt, URIRequestExt, UserContentInjectedFrames,
+    UserContentManager, UserContentManagerExt, UserStyleLevel, UserStyleSheet, WebContext,
+    WebContextExt, WebView, WebViewExt, WebsiteDataManagerExt,
 };
 
 const HOME: &str = "https://www.google.com/";
@@ -91,7 +91,7 @@ a{color:#1a73e8;text-decoration:none}
 <input id="q" autofocus placeholder="%PLACEHOLDER%" autocomplete="off">
 </form>
 <div class="btns"><button id="sb">%SEARCH_LABEL%</button>%LUCKY%</div>
-<div class="foot">RustChrome v0.2 &middot; <a href="https://github.com/RustChrome/RustChrome">github</a></div>
+<div class="foot">Peramban Web v0.2 &middot; <a href="https://github.com/adisaputra10/peramban">github</a></div>
 <script>
 // The search form follows the selected engine's template instead of being
 // hardcoded to Google, so every preset (GronnFalk included) submits correctly.
@@ -177,12 +177,6 @@ menu separator { background: @rc_line; }
 #progress progress { min-height: 2px; border: none; background: @rc_accent; }
 "#;
 
-#[derive(Serialize, Deserialize, Clone)]
-struct Bookmark {
-    title: String,
-    url: String,
-}
-
 struct Tab {
     id: u64,
     view: WebView,
@@ -192,10 +186,6 @@ struct Tab {
     uri: RefCell<String>,
     host: RefCell<String>,
     zoom: Cell<f64>,
-    /// Background pages are swapped for about:blank to release their
-    /// renderer memory and reloaded from `sleep_url` when selected again.
-    sleeping: Cell<bool>,
-    sleep_url: RefCell<Option<String>>,
 }
 
 impl Tab {
@@ -250,6 +240,7 @@ struct App {
     shields: RefCell<Vec<SiteShield>>,
     zooms: RefCell<BTreeMap<String, f64>>,
     guard_script: RefCell<Option<webkit2gtk::UserScript>>,
+    user_scripts: RefCell<Vec<webkit2gtk::UserScript>>,
     incognito: Rc<RefCell<Vec<Rc<incognito::Incognito>>>>,
 }
 
@@ -268,11 +259,9 @@ fn search_template() -> String {
 
 /// Human-readable name for an engine id, as shown in the menu and new tab.
 fn engine_label(id: &str) -> String {
-    rc_core::SEARCH_ENGINES
-        .iter()
-        .find(|e| e.0 == id)
-        .map(|e| e.1.to_string())
-        .unwrap_or_else(|| "Search".to_string())
+    let mut p = rc_core::store::Prefs::load();
+    p.engine = id.to_string();
+    p.engine_label().to_string()
 }
 
 fn search_placeholder() -> String {
@@ -285,27 +274,11 @@ fn search_placeholder() -> String {
 /// Omnibox rules, parameterised by the search template so the pure behaviour
 /// can be tested without touching `prefs.json`.
 fn normalize_with(input: &str, template: &str) -> String {
-    let t = input.trim();
-    if t.is_empty() {
+    let url = rc_core::normalize_with(input, template);
+    if url.is_empty() {
         return NEW_TAB_PAGE.into();
     }
-    let lower = t.to_lowercase();
-    if lower.starts_with("about:")
-        || lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("file://")
-        || lower.starts_with("data:")
-    {
-        return t.to_string();
-    }
-    let looks_like_host = !t.contains(' ')
-        && !t.starts_with('-')
-        && (t.contains('.') || lower == "localhost" || lower.starts_with("localhost:"));
-    if looks_like_host {
-        format!("https://{}", t)
-    } else {
-        template.replace("{q}", &rc_core::encode_query(t))
-    }
+    url
 }
 
 fn normalize(input: &str) -> String {
@@ -436,8 +409,30 @@ fn ntp_html_for(palette: &rc_core::themes::Palette, engine: &str, template: &str
 }
 
 /// JSON-encode a string for embedding in an inline script.
+/// `<` is escaped so no value can end the script element.
 fn json_string(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+    serde_json::to_string(s)
+        .unwrap_or_else(|_| "\"\"".to_string())
+        .replace('<', "\\u003c")
+}
+
+/// Page shown in place of one that did not load. `heading` and `note` are ours;
+/// the rest can come from a web page.
+fn error_page(heading: &str, uri: &str, detail: &str, note: &str) -> String {
+    let (uri, detail) = (html_escape(uri), html_escape(detail));
+    format!(
+        "<!doctype html><html><head><meta charset='utf-8'><title>{heading}</title><style>\
+         body{{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;\
+         font-family:arial,sans-serif;background:#fff;color:#202124}}\
+         div{{max-width:520px}}h2{{font-weight:400;margin:0 0 18px;font-size:22px}}\
+         code{{background:#f1f3f4;padding:3px 6px;border-radius:4px;font-size:13px}}\
+         p{{color:#5f6368;line-height:1.6;font-size:14px}}\
+         a{{color:#1a73e8}}</style></head><body><div>\
+         <h2>{heading}</h2>\
+         <p><b>{uri}</b></p><p><code>{detail}</code></p>\
+         <p>{note}</p>\
+         <p><a href=\"{uri}\">Try again</a></p></div></body></html>"
+    )
 }
 
 /// The full stylesheet for the currently-selected theme: `@define-color`
@@ -714,7 +709,7 @@ fn permission_kind_for(req: &webkit2gtk::PermissionRequest) -> &'static str {
 impl App {
     fn build(app: &Application) -> Rc<Self> {
         let window = ApplicationWindow::new(app);
-        window.set_title("New Tab - RustChrome");
+        window.set_title("New Tab - Peramban Web");
         window.set_default_size(1280, if load_antifp() { 800 } else { 820 });
         window.set_icon_name(Some("web-browser"));
         if let Some(pb) = app_icon() {
@@ -760,7 +755,7 @@ impl App {
 
         let theme_btn = icon_button("weather-clear-night-symbolic", "Dark mode");
         theme_btn.set_widget_name("theme");
-        let menu_btn = icon_button("view-more-symbolic", "Customize and control RustChrome");
+        let menu_btn = icon_button("view-more-symbolic", "Customize and control Peramban Web");
         menu_btn.set_widget_name("menu");
 
         toolbar.pack_start(&new_tab_tool, false, false, 0);
@@ -910,6 +905,7 @@ impl App {
             shields: RefCell::new(filter::load_shields()),
             zooms: RefCell::new(filter::load_zooms()),
             guard_script: RefCell::new(None),
+            user_scripts: RefCell::new(Vec::new()),
             incognito: Rc::new(RefCell::new(Vec::new())),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
@@ -1060,7 +1056,11 @@ impl App {
                 let text = e.text().to_string();
                 if let Some(t) = a.current_tab() {
                     if let Some(fc) = t.view.find_controller() {
-                        fc.search(&text, 0, 0);
+                        if fc.search_text().as_deref() == Some(text.as_str()) {
+                            fc.search_next();
+                        } else {
+                            fc.search(&text, 0, 0);
+                        }
                     }
                 }
             });
@@ -1071,16 +1071,17 @@ impl App {
         }
 
         {
+            let ctx = self.ctx.clone();
             self.window.connect_delete_event(move |w, _| {
-                let keep = rc_core::store::Prefs::load().keep_session;
-                if !keep && get_pref("autoclear").unwrap_or(true) {
+                if rc_core::store::Prefs::load().clear_on_exit() {
                     w.hide();
-                    clear_session_data(|| {
+                    clear_session_data(&ctx, || {
                         mark_session_clean();
                         std::process::exit(0);
                     });
                     return gtk::glib::Propagation::Stop;
                 }
+                mark_session_clean();
                 gtk::glib::Propagation::Proceed
             });
         }
@@ -1111,10 +1112,8 @@ impl App {
                     (true, _, "r") | (true, _, "R") | (false, _, "F5") => {
                         a.with_current(|v| v.reload())
                     }
-                    (true, _, "q") => {
-                        mark_session_clean();
-                        std::process::exit(0);
-                    }
+                    // The same way out as the close button, cleanup included.
+                    (true, _, "q") | (true, _, "Q") => a.window.close(),
                     (true, _, "A") if shift => a.tab_search_dialog(),
                     (true, _, "N") if shift => a.open_incognito(),
                     (true, _, "b") | (true, _, "B") if shift => a.toggle_bookmarks_bar(),
@@ -1265,19 +1264,32 @@ impl App {
                 let Some(nav) = decision.downcast_ref::<NavigationPolicyDecision>() else {
                     return false;
                 };
-                let Some(req) = nav.navigation_action().and_then(|a| a.request()) else {
+                let Some(action) = nav.navigation_action() else {
                     return false;
                 };
-                let Some(target) = req.uri().map(|s| s.to_string()) else {
+                let Some(target) = action
+                    .request()
+                    .and_then(|r| r.uri())
+                    .map(|s| s.to_string())
+                else {
                     return false;
                 };
+                // mailto:, app links and the like have no handler here.
+                if !rc_core::is_allowed_navigation(&target) {
+                    decision.ignore();
+                    return true;
+                }
+                // Opening a site by clicking a link is not a tracker request.
+                if action.is_user_gesture() {
+                    return false;
+                }
                 let site = v.uri().map(|s| s.to_string());
                 let site_host = site.as_deref().and_then(rc_core::features::host_of);
                 let target_host = rc_core::features::host_of(&target);
                 let third = target_host
                     .as_deref()
                     .zip(site_host.as_deref())
-                    .map(|(a, b)| a != b);
+                    .map(|(a, b)| filter::is_third_party(a, b));
                 let prefs = rc_core::store::Prefs::load();
                 if filter::should_block(
                     &filters,
@@ -1356,8 +1368,6 @@ impl App {
             uri: RefCell::new(String::new()),
             host: RefCell::new(String::new()),
             zoom: Cell::new(self.zoom.get()),
-            sleeping: Cell::new(false),
-            sleep_url: RefCell::new(None),
         });
         self.tabs.borrow_mut().push(tab.clone());
 
@@ -1371,9 +1381,6 @@ impl App {
                 let (Some(a), Some(t)) = (a.upgrade(), tw.upgrade()) else {
                     return;
                 };
-                if t.sleeping.get() {
-                    return;
-                }
                 *t.title.borrow_mut() = v.title().map(|s| s.to_string()).unwrap_or_default();
                 t.refresh_label();
                 if a.index_of(&t) == a.active.get() {
@@ -1388,9 +1395,6 @@ impl App {
                 let (Some(a), Some(t)) = (a.upgrade(), tw.upgrade()) else {
                     return;
                 };
-                if t.sleeping.get() {
-                    return;
-                }
                 let raw = v.uri().map(|s| s.to_string()).unwrap_or_default();
                 let shown = if raw == "about:blank" {
                     String::new()
@@ -1399,6 +1403,7 @@ impl App {
                 };
                 *t.uri.borrow_mut() = shown;
                 a.sync_site_zoom(&t);
+                a.persist_session();
                 if a.index_of(&t) == a.active.get() {
                     if !a.entry.has_focus() && a.entry.text() != t.uri.borrow().as_str() {
                         a.entry.set_text(&t.uri.borrow());
@@ -1407,7 +1412,6 @@ impl App {
                 }
             });
         }
-        {}
         {
             let a = Rc::downgrade(&self.rc());
             let tw = Rc::downgrade(&tab);
@@ -1435,8 +1439,14 @@ impl App {
         }
         {
             let a = Rc::downgrade(&self.rc());
+            let tw = Rc::downgrade(&tab);
             view.connect_estimated_load_progress_notify(move |v| {
-                let Some(a) = a.upgrade() else { return };
+                let (Some(a), Some(t)) = (a.upgrade(), tw.upgrade()) else {
+                    return;
+                };
+                if a.index_of(&t) != a.active.get() {
+                    return;
+                }
                 let p = v.estimated_load_progress();
                 if p > 0.0 && p < 1.0 {
                     // only repaint when the value moves enough to be visible
@@ -1464,47 +1474,47 @@ impl App {
                     .and_then(|action| action.request())
                     .and_then(|req| req.uri())
                     .map(|s| s.to_string());
-                if let Some(u) = uri {
+                if let Some(u) = uri.filter(|u| rc_core::is_allowed_navigation(u)) {
                     a.new_tab(&u);
                 }
                 decision.ignore();
                 true
             });
         }
-        {
-            let a = Rc::downgrade(&self.rc());
-            view.connect_load_failed(move |v, _ev, uri, err| {
-                if a.upgrade().is_none() {
-                    return false;
-                }
-                let msg = err.message().to_string();
-                if msg.contains("cancelled") || uri.starts_with("about:") {
-                    return false;
-                }
-                // WebKit uses "Frame load interrupted" when a download takes over
-                // or a navigation is superseded; showing an error page here hides
-                // the download/result and confuses users (issue #12).
-                if msg.contains("Frame load interrupted") {
-                    return false;
-                }
-                let html = format!(
-                    "<!doctype html><html><head><meta charset='utf-8'><style>\
-                     body{{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;\
-                     font-family:arial,sans-serif;background:#fff;color:#202124}}\
-                     div{{max-width:520px}}h2{{font-weight:400;margin:0 0 18px;font-size:22px}}\
-                     code{{background:#f1f3f4;padding:3px 6px;border-radius:4px;font-size:13px}}\
-                     p{{color:#5f6368;line-height:1.6;font-size:14px}}\
-                     a{{color:#1a73e8}}</style></head><body><div>\
-                     <h2>This site can&rsquo;t be reached</h2>\
-                     <p><b>{}</b> could not be loaded.</p><p><code>{}</code></p>\
-                     <p>Check the address, or your network connection.</p>\
-                     <p><a href='{}'>Try again</a></p></div></body></html>",
-                    uri, msg, uri
+        view.connect_load_failed(move |v, _ev, uri, err| {
+            // A stopped or superseded load, or one that became a download, leaves
+            // the current page in place (issue #12). Matched by code: the message
+            // is translated.
+            if err.matches(NetworkError::Cancelled)
+                || err.matches(PolicyError::FrameLoadInterruptedByPolicyChange)
+                || uri.starts_with("about:")
+            {
+                return true;
+            }
+            let html = error_page(
+                "This site can&rsquo;t be reached",
+                uri,
+                err.message(),
+                "Check the address, or your network connection.",
+            );
+            // Keeps the address, so Reload tries the site again. Returning true
+            // stops WebKit from replacing this with its own error page.
+            v.load_alternate_html(&html, uri, None);
+            true
+        });
+        view.connect_web_process_terminated(move |v, reason| {
+            eprintln!("web process terminated: {reason:?}");
+            let uri = v.uri().map(|u| u.to_string()).unwrap_or_default();
+            if !uri.is_empty() && !uri.starts_with("about:") {
+                let html = error_page(
+                    "This page crashed",
+                    &uri,
+                    "The page's process stopped.",
+                    "Reload to open it again.",
                 );
-                v.load_html(&html, None);
-                false
-            });
-        }
+                v.load_alternate_html(&html, &uri, None);
+            }
+        });
         {
             let a = Rc::downgrade(&self.rc());
             let tw = Rc::downgrade(&tab);
@@ -1547,18 +1557,13 @@ impl App {
         } else {
             title
         };
-        self.window.set_title(&format!("{} - RustChrome", title));
+        self.window.set_title(&format!("{} - Peramban Web", title));
     }
 
     fn activate(&self, tab: &Rc<Tab>) {
         let idx = self.index_of(tab);
         if idx == usize::MAX {
             return;
-        }
-        if let Some(prev) = self.current_tab() {
-            if prev.id != tab.id {
-                self.sleep_tab(&prev);
-            }
         }
         self.active.set(idx);
         for (i, t) in self.tabs.borrow().iter().enumerate() {
@@ -1575,40 +1580,9 @@ impl App {
         self.zoom.set(z);
         self.apply_ui_zoom(z);
         self.entry.set_text(&tab.uri.borrow());
-        if tab.sleeping.get() {
-            tab.sleeping.set(false);
-            let target = tab
-                .sleep_url
-                .borrow_mut()
-                .take()
-                .unwrap_or_else(|| NEW_TAB_PAGE.to_string());
-            self.navigate(tab, &target);
-            return;
-        }
         self.update_window_title(tab);
         self.sync_nav();
         self.sync_star();
-    }
-
-    /// Swap an inactive tab's document for about:blank; its URL is restored
-    /// and reloaded when the tab becomes active again. This is RustChrome's
-    /// memory saver on WebKitGTK, the counterpart of WebView2 suspension.
-    fn sleep_tab(&self, tab: &Rc<Tab>) {
-        if tab.sleeping.get() {
-            return;
-        }
-        let target = {
-            let uri = tab.uri.borrow().clone();
-            if uri.is_empty() {
-                NEW_TAB_PAGE.to_string()
-            } else {
-                uri
-            }
-        };
-        *tab.sleep_url.borrow_mut() = Some(target);
-        tab.sleeping.set(true);
-        tab.view.stop_loading();
-        tab.view.load_uri("about:blank");
     }
 
     fn navigate(&self, tab: &Rc<Tab>, input: &str) {
@@ -1686,8 +1660,8 @@ impl App {
                 .unwrap_or_default();
             rows.push_str(&format!(
                 "<tr><td class=n>{}</td><td class=u>{}</td></tr>",
-                name,
-                f.display()
+                html_escape(&name),
+                html_escape(&f.display().to_string())
             ));
         }
         if files.is_empty() {
@@ -1703,7 +1677,7 @@ impl App {
              .empty{{color:#80868b}}code{{background:#f1f3f4;padding:2px 5px;border-radius:4px}}\
              .box{{border:1px solid #e8eaed;border-radius:10px;padding:16px 18px;margin-top:26px;font-size:14px;color:#3c4043}}\
              </style></head><body><h1>Extensions</h1>\
-             <p class=sub>RustChrome runs userscripts, not Chrome Web Store packages — WebKitGTK has no Chrome extension API.</p>\
+             <p class=sub>Peramban Web runs userscripts, not Chrome Web Store packages — WebKitGTK has no Chrome extension API.</p>\
              <table><tr><th>Script</th><th>Path</th></tr>{}</table>\
              <div class=box><b>Add one:</b> &#8942; &rarr; <i>Install userscript from URL…</i>, or drop a <code>.js</code> file into<br>\
              <code>{}</code></div></body></html>",
@@ -1756,8 +1730,9 @@ impl App {
                 },
                 Row {
                     name: "Time zone".to_string(),
-                    state: on(antifp),
-                    note: "UTC in getTimezoneOffset, Intl and Date#toString".to_string(),
+                    state: on(antifp && strict),
+                    note: if antifp && strict { "UTC, set for the whole engine at startup: every way of reading the clock agrees" }
+                        else { "your real zone; Strict mode uses UTC, which some sites refuse (YouTube)" }.to_string(),
                 },
                 Row {
                     name: "Languages".to_string(),
@@ -1828,16 +1803,20 @@ impl App {
     /// Mirror the open tabs into the shared session file so a crash can be
     /// recovered and a clean exit can clear it.
     fn persist_session(&self) {
+        // Only what crash recovery will use; nothing else belongs on disk.
+        let restore = rc_core::store::Prefs::load().restore_session;
         let urls: Vec<String> = self
             .tabs
             .borrow()
             .iter()
             .map(|t| t.uri.borrow().clone())
-            .filter(|u| !u.is_empty())
+            .filter(|u| {
+                restore
+                    && ["http://", "https://", "file://"]
+                        .iter()
+                        .any(|p| u.starts_with(p))
+            })
             .collect();
-        if urls.is_empty() {
-            return;
-        }
         let mut s = rc_core::features::SessionState::load();
         s.tabs = urls;
         s.active = self.active.get();
@@ -1867,37 +1846,11 @@ impl App {
                 if let Some(path) = d.filename() {
                     match rc_core::features::parse_bookmarks_file(&path) {
                         Ok(items) => {
-                            // The GTK shell has its own Bookmark type; convert,
-                            // merge with the shared code, convert back.
-                            let mut merged: Vec<rc_core::store::Bookmark> = a
-                                .bookmarks
-                                .borrow()
-                                .iter()
-                                .map(|b| rc_core::store::Bookmark {
-                                    title: b.title.clone(),
-                                    url: b.url.clone(),
-                                })
-                                .collect();
-                            let (added, skipped) =
-                                rc_core::features::merge_bookmarks(&mut merged, items);
-                            {
-                                let mut bm = a.bookmarks.borrow_mut();
-                                bm.clear();
-                                for b in merged {
-                                    bm.push(Bookmark {
-                                        title: b.title,
-                                        url: b.url,
-                                    });
-                                }
-                                let _ = rc_core::store::save_bookmarks(
-                                    &bm.iter()
-                                        .map(|b| rc_core::store::Bookmark {
-                                            title: b.title.clone(),
-                                            url: b.url.clone(),
-                                        })
-                                        .collect::<Vec<_>>(),
-                                );
-                            }
+                            let (added, skipped) = rc_core::features::merge_bookmarks(
+                                &mut a.bookmarks.borrow_mut(),
+                                items,
+                            );
+                            save_bookmarks(&a.bookmarks.borrow());
                             a.refresh_bookmarks_bar();
                             a.info(&format!(
                                 "Imported {added} bookmark(s), skipped {skipped} duplicate(s)."
@@ -1914,16 +1867,7 @@ impl App {
 
     fn export_bookmarks(&self) {
         let dest = rc_core::downloads_dir().join("rustchrome-bookmarks.html");
-        let bookmarks: Vec<rc_core::store::Bookmark> = self
-            .bookmarks
-            .borrow()
-            .iter()
-            .map(|b| rc_core::store::Bookmark {
-                title: b.title.clone(),
-                url: b.url.clone(),
-            })
-            .collect();
-        let html = rc_core::features::export_netscape(&bookmarks);
+        let html = rc_core::features::export_netscape(&self.bookmarks.borrow());
         match std::fs::write(&dest, html) {
             Ok(()) => self.info(&format!("Exported bookmarks to {}", dest.display())),
             Err(e) => self.info(&format!("Export failed: {e}")),
@@ -1970,12 +1914,14 @@ impl App {
             let hits = hits.clone();
             let selected = selected.clone();
             Rc::new(move || {
-                if let Some(&idx) = hits.borrow().get(selected.get()) {
-                    if let Some(t) = a.tabs.borrow().get(idx).cloned() {
-                        a.activate(&t);
-                    }
-                    dlg.close();
+                // Nothing stays borrowed while GTK runs other handlers.
+                let hit = hits.borrow().get(selected.get()).copied();
+                let Some(idx) = hit else { return };
+                let tab = a.tabs.borrow().get(idx).cloned();
+                if let Some(t) = tab {
+                    a.activate(&t);
                 }
+                dlg.close();
             })
         };
         let paint = {
@@ -2146,38 +2092,61 @@ impl App {
         let a = self.rc();
         dlg.connect_response(move |dlg, resp| {
             if resp == gtk::ResponseType::Ok {
-                let url = entry.text().to_string();
-                if url.starts_with("http") {
-                    let name = url
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or("script.js")
-                        .split('?')
-                        .next()
-                        .unwrap_or("script.js")
-                        .to_string();
-                    let name = if name.ends_with(".js") {
-                        name
-                    } else {
-                        format!("{}.js", name)
-                    };
-                    let dest = ext_dir().join(&name);
-                    let ok = std::process::Command::new("curl")
-                        .args(["-sSL", "--max-time", "20", "-o"])
-                        .arg(&dest)
-                        .arg(&url)
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-                    if ok {
-                        a.install_extensions();
-                        if let Some(t) = a.current_tab() {
-                            t.view.reload();
-                        }
-                    }
-                }
+                a.install_userscript(entry.text().trim());
             }
             dlg.close();
+        });
+    }
+
+    /// Download a userscript and activate it. It will run on every page, so it
+    /// must come over https, and an error page must not be taken for one.
+    fn install_userscript(&self, url: &str) {
+        if !url.to_ascii_lowercase().starts_with("https://") {
+            self.info("The address of a userscript must start with https://");
+            return;
+        }
+        let path = url.split(['?', '#']).next().unwrap_or(url);
+        let mut name =
+            rc_core::store::sanitize_filename(path.rsplit('/').next().unwrap_or_default());
+        if !name.ends_with(".js") {
+            name.push_str(".js");
+        }
+        let dest = ext_dir().join(name);
+        let part = dest.with_extension("part");
+        let child = std::process::Command::new("curl")
+            .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https"])
+            .args(["--max-time", "20", "-o"])
+            .arg(&part)
+            .arg("--")
+            .arg(url)
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                self.info(&format!("Could not run curl: {e}"));
+                return;
+            }
+        };
+        // Polled, so a slow server does not freeze the window.
+        let a = self.rc();
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+            let status = match child.try_wait() {
+                Ok(None) => return gtk::glib::ControlFlow::Continue,
+                Ok(Some(status)) => status.success(),
+                Err(_) => false,
+            };
+            let is_html = std::fs::read_to_string(&part)
+                .map(|s| s.trim_start().starts_with('<'))
+                .unwrap_or(true);
+            if status && !is_html && std::fs::rename(&part, &dest).is_ok() {
+                a.install_extensions();
+                a.with_current(|v| v.reload());
+                a.info("Userscript installed.");
+            } else {
+                let _ = std::fs::remove_file(&part);
+                a.info("The userscript could not be downloaded.");
+            }
+            gtk::glib::ControlFlow::Break
         });
     }
 
@@ -2234,16 +2203,16 @@ impl App {
     /// Every .js file in the extensions folder is injected into every page,
     /// the same idea as a userscript manager (Tampermonkey), which is the only
     /// extension model WebKitGTK supports.
-    fn install_extensions(&self) -> Vec<String> {
-        let mut names = Vec::new();
+    fn install_extensions(&self) {
+        let mut installed = self.user_scripts.borrow_mut();
+        // Called again after every install; adding them twice runs them twice.
+        for old in installed.drain(..) {
+            self.ucm.remove_script(&old);
+        }
         for path in ext_files() {
             let Ok(code) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            let name = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "extension".into());
             let script = webkit2gtk::UserScript::new(
                 &code,
                 UserContentInjectedFrames::AllFrames,
@@ -2252,26 +2221,22 @@ impl App {
                 &[],
             );
             self.ucm.add_script(&script);
-            names.push(name);
+            installed.push(script);
         }
-        names
     }
 
     fn new_identity(&self) {
         // New identity = new canvas key as well as fresh storage.
         self.seed.set(SessionSeed::new());
         self.sync_fp_script();
-        let a = self.rc();
-        clear_session_data(move || {
-            let tabs: Vec<Rc<Tab>> = a.tabs.borrow().clone();
-            for t in tabs {
-                a.close_tab(&t);
-            }
-            a.closed.borrow_mut().clear();
-            if let Some(t) = a.current_tab() {
-                t.view.reload();
-            }
-        });
+        // Pages first: one that is still open can write its data back.
+        let tabs: Vec<Rc<Tab>> = self.tabs.borrow().clone();
+        for t in tabs {
+            self.close_tab(&t);
+        }
+        self.closed.borrow_mut().clear();
+        self.persist_session();
+        clear_session_data(&self.ctx, || {});
     }
 
     fn sync_fp_script(&self) {
@@ -2377,6 +2342,7 @@ impl App {
     fn apply_fingerprint_mode(&self) {
         let on = self.antifp.get();
         let strict = self.strict.get();
+        self.sync_fp_script();
         for t in self.tabs.borrow().iter() {
             if let Some(s) = WebViewExt::settings(&t.view) {
                 // Engine-level switches only exist as an on/off pair, so they
@@ -2387,7 +2353,6 @@ impl App {
             }
             t.view.reload();
         }
-        self.sync_fp_script();
     }
 
     fn sync_nav(&self) {
@@ -2529,6 +2494,15 @@ impl App {
             self.new_tab(NEW_TAB_PAGE);
             return;
         }
+        self.persist_session();
+        let active = self.active.get();
+        if idx != active {
+            // A background tab: stay here. Later tabs moved down by one.
+            if idx < active {
+                self.active.set(active - 1);
+            }
+            return;
+        }
         let next = idx.min(self.tabs.borrow().len() - 1);
         let t = self.tabs.borrow()[next].clone();
         self.activate(&t);
@@ -2615,13 +2589,13 @@ impl App {
     fn reset_site_zoom(&self) {
         let Some(t) = self.current_tab() else { return };
         let uri = t.uri.borrow().clone();
+        // `set_zoom` remembers the site, so forget it afterwards.
+        self.set_zoom(1.0);
         if let Some(host) = rc_core::features::host_of(&uri) {
             let mut zooms = self.zooms.borrow_mut();
             zooms.remove(&host);
             let _ = filter::save_zooms(&zooms);
         }
-        let z = rc_core::store::Prefs::load().zoom;
-        self.set_zoom(z);
     }
 
     /// Chrome itself (tabs, toolbar, address bar) follows the content zoom.
@@ -2672,9 +2646,9 @@ impl App {
     }
 
     fn setup_downloads(&self) {
-        let Some(ctx) = WebContext::default() else {
-            return;
-        };
+        // The context the tabs use: in a Private Session that is an ephemeral
+        // one, not `WebContext::default()`.
+        let ctx = self.ctx.clone();
         // DocumentViewer keeps a much smaller page/memory cache than the
         // WebBrowser cache model. `RUSTCHROME_CACHE=browser` restores the old
         // trade-off; `RUSTCHROME_LEAN=0` is accepted as the same opt-out.
@@ -2698,8 +2672,11 @@ impl App {
                 .request()
                 .and_then(|r| r.uri())
                 .map(|u| u.to_string())
-                .and_then(|u| u.rsplit('/').next().map(|s| s.to_string()))
-                .filter(|s| !s.is_empty())
+                .and_then(|u| {
+                    let path = u.split(['?', '#']).next()?;
+                    path.rsplit('/').next().map(|s| s.to_string())
+                })
+                .map(|s| rc_core::store::sanitize_filename(&s))
                 .unwrap_or_else(|| "download".into());
             let mut dest = downloads.join(&name);
             let mut n = 1;
@@ -3001,7 +2978,10 @@ impl App {
             mi_zsite.connect_activate(move |_| a.reset_site_zoom());
         }
         let mi_quit = add("Quit");
-        mi_quit.connect_activate(move |_| std::process::exit(0));
+        {
+            let a = self.rc();
+            mi_quit.connect_activate(move |_| a.window.close());
+        }
 
         menu.append(&mi_new);
         menu.append(&mi_setup);
@@ -3049,12 +3029,8 @@ impl App {
 
 /// Wipes cookies, caches, localStorage, IndexedDB, sessions — everything a
 /// session leaves behind — then runs `then` on the GTK main loop.
-fn clear_session_data(then: impl FnOnce() + 'static) {
+fn clear_session_data(ctx: &WebContext, then: impl FnOnce() + 'static) {
     use gtk::glib::object::ObjectType;
-    let Some(ctx) = WebContext::default() else {
-        then();
-        return;
-    };
     ctx.clear_cache();
     let Some(dm) = ctx.website_data_manager() else {
         then();
@@ -3105,15 +3081,17 @@ fn ext_files() -> Vec<PathBuf> {
 }
 
 fn load_bookmarks() -> Vec<Bookmark> {
-    std::fs::read_to_string(data_dir().join("bookmarks.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<Bookmark>>(&s).ok())
-        .unwrap_or_default()
+    // Versions up to 0.3.0 ignored XDG_DATA_HOME for this one file.
+    let old = data_dir().join("bookmarks.json");
+    if !rc_core::store::bookmarks_path().exists() && old.exists() {
+        let _ = std::fs::copy(&old, rc_core::store::bookmarks_path());
+    }
+    rc_core::store::load_bookmarks()
 }
 
 fn save_bookmarks(bm: &[Bookmark]) {
-    if let Ok(s) = serde_json::to_string(bm) {
-        let _ = std::fs::write(data_dir().join("bookmarks.json"), s);
+    if let Err(e) = rc_core::store::save_bookmarks(bm) {
+        eprintln!("bookmark save failed: {e}");
     }
 }
 
@@ -3134,6 +3112,13 @@ fn main() {
             }
         }));
     }
+    // Strict mode puts pages in UTC. A script cannot do that without
+    // contradicting itself, so WebKit is started in that time zone; its
+    // processes inherit the variable. Changing the setting takes effect on the
+    // next start. Not by default: YouTube stops playing for a viewer on UTC.
+    if load_antifp() && load_strict() {
+        std::env::set_var("TZ", "UTC");
+    }
     let application = Application::builder()
         .application_id("com.nous.RustChrome")
         .build();
@@ -3145,6 +3130,12 @@ fn main() {
         }
     });
     application.connect_activate(|app| {
+        // Launched again while running: show the window instead of opening a
+        // second browser on the same files.
+        if let Some(window) = app.windows().into_iter().next_back() {
+            window.present();
+            return;
+        }
         let _me = App::build(app);
     });
     application.run();

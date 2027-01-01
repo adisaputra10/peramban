@@ -108,7 +108,7 @@ code{{background:var(--code);padding:1px 5px;border-radius:4px;font-size:12px}}
 <ul>{lim}</ul>
 
 <div class="foot">
-RustChrome does not claim anonymity or Tor-equivalence. These are engine-level
+Peramban Web does not claim anonymity or Tor-equivalence. These are engine-level
 settings plus a small scripted hardening layer; a page that is allowed to run
 JavaScript can still infer things about the machine. Tracker counters are not
 shown because neither WebKitGTK nor WebView2 exposes a blocked-request count.

@@ -68,13 +68,14 @@ def main(argv):
     ]:
         check(f"{label} stable across runs", a[key] == b[key], f"{a[key]!r} vs {b[key]!r}")
 
-    check("time zone is UTC", str(a["tz"]) == "UTC", str(a["tz"]))
-    check("offset is 0", a["tzoff"] == 0, str(a["tzoff"]))
-    check(
-        "Date#toString agrees with UTC",
-        "GMT+0000" in a["datestr"] or "Coordinated Universal Time" in a["datestr"],
-        a["datestr"],
-    )
+    # getTimezoneOffset counts minutes west; Date#toString prints hours east.
+    east = -int(a["tzoff"])
+    gmt = f"GMT{'-' if east < 0 else '+'}{abs(east) // 60:02d}{abs(east) % 60:02d}"
+    check("Date#toString agrees with the offset", gmt in a["datestr"], f"{gmt} vs {a['datestr']}")
+    if a["webrtc"] == "undefined" and not (a.get("webgl") or {}).get("available"):
+        check("time zone is UTC", str(a["tz"]) == "UTC", str(a["tz"]))
+    else:
+        skip("time zone is UTC", "only Strict mode hides the time zone")
     check("language list pinned", a["langs"] == "en-US,en", a["langs"])
     check("doNotTrack set", str(a["dnt"]) == "1", str(a["dnt"]))
     # outerWidth can exceed screen.width by the invisible resize border Win32

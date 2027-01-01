@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="color-scheme" content="light dark">
-<title>RustChrome</title>
+<title>Peramban Web</title>
 <style>
   /* Palette and geometry mirror the GTK shell (src/main.rs, CSS constant) so the
      two builds look like the same browser. */
@@ -254,8 +254,8 @@
     <button class="tb" id="star" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark">
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2.6l1.7 3.4 3.8.6-2.7 2.7.6 3.7L8 11.3l-3.4 1.7.6-3.7L2.5 6.6l3.8-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
     </button>
-    <button id="avatar" title="RustChrome" aria-label="Profile">T</button>
-    <button class="tb" id="menu-btn" title="Customise and control RustChrome" aria-label="Menu">
+    <button id="avatar" title="Peramban Web" aria-label="Profile">T</button>
+    <button class="tb" id="menu-btn" title="Customise and control Peramban Web" aria-label="Menu">
       <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="3" r="1.35" fill="currentColor"/><circle cx="8" cy="8" r="1.35" fill="currentColor"/><circle cx="8" cy="13" r="1.35" fill="currentColor"/></svg>
     </button>
   </div>
@@ -404,7 +404,7 @@
   </div>
 
   <div class="sep"></div>
-  <div class="row"><div><div class="label">RustChrome</div><div class="hint" id="about">—</div></div></div>
+  <div class="row"><div><div class="label">Peramban Web</div><div class="hint" id="about">—</div></div></div>
 </div>
 
 <div id="panel-closed" class="panel hidden">
@@ -530,7 +530,8 @@
     if (s.find.open) $("findcount").textContent = (s.find.index || 0) + "/" + (s.find.count || 0);
 
     const sel = $("engine");
-    if (sel.options.length !== s.engines.length) {
+    const ids = (list) => Array.from(list, (e) => e.value || e.id).join("\n");
+    if (ids(sel.options) !== ids(s.engines)) {
       sel.textContent = "";
       for (const e of s.engines) {
         const o = document.createElement("option");
@@ -758,7 +759,7 @@
       box.blur();
       e.preventDefault();
     } else if (e.key === "Escape") {
-      box.value = state ? state.url : "";
+      box.value = state && !state.url.startsWith("data:") ? state.url : "";
       box.blur();
       e.preventDefault();
     }
@@ -801,7 +802,8 @@
       const act = item.dataset.act;
       const fn = menuActions[act];
       if (fn) fn();
-      if (act !== "downloads" && act !== "settings") closePanels();
+      // These open a panel of their own, which replaces the menu.
+      if (!["downloads", "settings", "closed", "tabsearch"].includes(act)) closePanels();
     });
   }
   for (const b of document.querySelectorAll("[data-pref]")) {
@@ -870,7 +872,7 @@
     if (e.key === "Enter") { post({ cmd: "find", text: findInput.value, back: e.shiftKey }); e.preventDefault(); }
     else if (e.key === "Escape") { post({ cmd: "findclose" }); e.preventDefault(); }
   });
-  $("findnext").addEventListener("click", () => post({ cmd: "find", text: findInput.value }));
+  $("findnext").addEventListener("click", () => post({ cmd: "find", text: findInput.value, back: false }));
   $("findprev").addEventListener("click", () => post({ cmd: "find", text: findInput.value, back: true }));
   $("findclose").addEventListener("click", () => post({ cmd: "findclose" }));
 

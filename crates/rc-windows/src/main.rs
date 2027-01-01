@@ -1,4 +1,4 @@
-//! RustChrome for Windows — native Win32 window, Microsoft Edge WebView2 engine.
+//! Peramban Web for Windows — native Win32 window, Microsoft Edge WebView2 engine.
 //!
 //! `--smoke-test` starts the browser, loads the new-tab page, and exits with
 //! code 0 once the engine reports a completed navigation. The CI job uses it as
@@ -50,7 +50,7 @@ fn main() {
             let _ = std::fs::write(&out, format!("FAIL {e}\n"));
         }
         if !smoke {
-            window::message_box(HWND::default(), &e, "RustChrome");
+            window::message_box(HWND::default(), &e, "Peramban Web");
         }
         std::process::exit(1);
     }
@@ -60,14 +60,14 @@ fn run(smoke: bool, probe: Option<String>) -> Result<(), String> {
     let runtime = webview::runtime_version().ok_or_else(|| {
         "The Microsoft Edge WebView2 Runtime is not installed.\n\n\
          WebView2 is a shared Windows rendering component, not the Microsoft Edge\n\
-         browser: you do not need Edge installed or running to use RustChrome.\n\
-         RustChrome cannot render pages without it because it uses Chromium through\n\
+         browser: you do not need Edge installed or running to use Peramban Web.\n\
+         Peramban Web cannot render pages without it because it uses Chromium through\n\
          WebView2 rather than bundling its own engine.\n\n\
          Install the WebView2 Runtime (Evergreen Bootstrapper, ~2 MB, matches your\n\
          CPU architecture) from\n\
          https://developer.microsoft.com/microsoft-edge/webview2/\n\
          or run: scripts\\setup-windows.ps1 -InstallWebView2\n\
-         Then start RustChrome again."
+         Then start Peramban Web again."
             .to_string()
     })?;
 
@@ -78,7 +78,7 @@ fn run(smoke: bool, probe: Option<String>) -> Result<(), String> {
 
     let hinst = window::instance();
     window::register(hinst).map_err(|e| format!("could not register the window class: {e}"))?;
-    let hwnd = window::create(hinst, "RustChrome", 1280, 800)
+    let hwnd = window::create(hinst, "Peramban Web", 1280, 800)
         .map_err(|e| format!("could not create the window: {e}"))?;
     titlebar::create_buttons(hwnd, hinst)
         .map_err(|e| format!("could not create the caption buttons: {e}"))?;
@@ -91,7 +91,7 @@ fn run(smoke: bool, probe: Option<String>) -> Result<(), String> {
     window::show(hwnd);
 
     if smoke {
-        println!("RustChrome smoke test — runtime {runtime}");
+        println!("Peramban Web smoke test — runtime {runtime}");
         let out = std::env::var("RUSTCHROME_SMOKE_OUT").unwrap_or_else(|_| "smoke.txt".into());
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(60));
@@ -117,7 +117,10 @@ fn ensure_single_instance() {
             // GetLastError must be checked immediately after the call.
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 if let Ok(existing) = FindWindowW(window::CLASS, PCWSTR::null()) {
-                    let _ = ShowWindow(existing, SW_RESTORE);
+                    // Only from the taskbar: SW_RESTORE also un-maximises.
+                    if IsIconic(existing).as_bool() {
+                        let _ = ShowWindow(existing, SW_RESTORE);
+                    }
                     let _ = SetForegroundWindow(existing);
                 }
                 std::process::exit(0);

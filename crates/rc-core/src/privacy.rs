@@ -66,20 +66,11 @@ const ANTI_FP_TEMPLATE: &str = r##"
   def(navigator, 'doNotTrack', '1');
   def(navigator, 'webdriver', false);
 
-  // Clock: offset, Intl view and Date#toString all agree on UTC.
-  try {
-    Date.prototype.getTimezoneOffset = () => 0;
-    const dts = Date.prototype.toString;
-    Date.prototype.toString = function () {
-      return dts.call(this).replace(/GMT[+-]\d{4}[^)]*\)/, 'GMT+0000 (Coordinated Universal Time)');
-    };
-    const ro = Intl.DateTimeFormat.prototype.resolvedOptions;
-    Intl.DateTimeFormat.prototype.resolvedOptions = function () {
-      const o = ro.apply(this, arguments);
-      try { o.timeZone = 'UTC'; } catch (e) {}
-      return o;
-    };
-  } catch (e) {}
+  // The time zone is NOT patched here either. A script can change what the
+  // clock says about itself (offset, toString) but not every way of reading it;
+  // a half-patched Date is hours off when a page parses its own output.
+  // Strict mode sets UTC in the engine instead. Only Strict: even a coherent UTC
+  // clock makes YouTube refuse to play after ~45 seconds.
 
   // Device enumeration: Chromium already hides labels without permission; this
   // drops the (still enumerable) device ids too.
@@ -242,7 +233,8 @@ pub const PROBE_JS: &str = r##"
     langs: (navigator.languages || []).join(','),
     lang: navigator.language,
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    tzoff: new Date().getTimezoneOffset(),
+    // Same moment as `datestr`, so daylight saving cannot make them differ.
+    tzoff: new Date(2020, 5, 15, 12, 0, 0).getTimezoneOffset(),
     datestr: new Date(2020, 5, 15, 12, 0, 0).toString(),
     screen: [screen.width, screen.height, screen.availWidth, screen.availHeight, screen.colorDepth],
     dpr: window.devicePixelRatio,
@@ -268,7 +260,7 @@ pub const PROBE_JS: &str = r##"
 
 /// Small page that runs the probe and exposes it as `window.__probe()`.
 pub fn probe_html() -> String {
-    r#"<!doctype html><html><head><meta charset="utf-8"><title>RustChrome privacy probe</title>
+    r#"<!doctype html><html><head><meta charset="utf-8"><title>Peramban Web privacy probe</title>
 <style>body{font-family:system-ui,sans-serif;margin:40px;background:#fff;color:#202124}
 code{background:#f1f3f4;padding:2px 5px;border-radius:4px}</style></head><body>
 <h1>Privacy probe</h1>
@@ -323,6 +315,14 @@ mod tests {
         assert!(!js.contains("rv:128"));
         // Canvas noise must be a function of the seed, not a constant pattern.
         assert!(js.contains("bit(i)"));
+    }
+
+    #[test]
+    fn clock_is_left_to_the_engine() {
+        // A partly patched Date is hours off when a page parses it back.
+        let js = antifp_js(SessionSeed(1), true);
+        assert!(!js.contains("Date.prototype"));
+        assert!(!js.contains("Intl."));
     }
 
     #[test]

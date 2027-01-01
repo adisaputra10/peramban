@@ -31,8 +31,8 @@ updated when reality changes, not when opinions do.
 * **#24 bookmarks bar:** persistent show/hide toggle (Windows Settings, Linux ⋯
   menu, `Ctrl+Shift+B` both); bookmarks/pins already persist in `bookmarks.json`.
 * **#25 memory:** Windows suspends hidden tabs via WebView2 `TrySuspend` with
-  `MemoryUsageTargetLevel=Low`; Linux sleeps inactive tabs to `about:blank` and
-  reloads on activation, defaulting to the `DocumentViewer` cache model.
+  `MemoryUsageTargetLevel=Low`; Linux defaults to the `DocumentViewer` cache
+  model. (Its `about:blank` tab sleeping lost page state and was removed.)
 * **#26 macOS shell:** skipped and untouched as requested.
 * Local checks: 56 `rc-core` + 10 shell tests, fmt and clippy clean; Windows
   `x86_64-pc-windows-gnu` check/clippy clean (not linked/run locally).

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        RustChrome has no telemetry and no crash reporting. Everything below is
+        Peramban Web has no telemetry and no crash reporting. Everything below is
         information only you can give us.
 
         Please do **not** paste passwords, cookies, session tokens or private
@@ -72,9 +72,9 @@ body:
       description: This separates our bug from the site's bug.
       options:
         - Not tried
-        - No, only RustChrome
+        - No, only Peramban Web
         - Yes, in both
-        - It is RustChrome-specific UI, not a page
+        - It is Peramban Web-specific UI, not a page
   - type: textarea
     id: logs
     attributes:

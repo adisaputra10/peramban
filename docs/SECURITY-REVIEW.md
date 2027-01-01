@@ -1,7 +1,7 @@
 # Security review
 
 A browser is a program that runs hostile code by design. This is the state of
-RustChrome's attack surface, what has been changed, and what is still weak. It is
+Peramban Web's attack surface, what has been changed, and what is still weak. It is
 written to be read by someone deciding whether to trust the project, not to look
 impressive.
 

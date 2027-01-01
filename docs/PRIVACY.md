@@ -1,9 +1,9 @@
-# Privacy and security in RustChrome
+# Privacy and security in Peramban Web
 
 This document describes what the two shells actually do, and how it was measured.
 It is deliberately conservative: it lists the gaps next to the wins.
 
-RustChrome is **not** an anonymity tool and not a Tor Browser. It is a small
+Peramban Web is **not** an anonymity tool and not a Tor Browser. It is a small
 browser with a privacy-first configuration, a scripted hardening layer, and a
 test harness that measures what a page can see.
 
@@ -17,7 +17,7 @@ test harness that measures what a page can see.
 | Screen size | reported as-is (see "contradictions") | same |
 | hardwareConcurrency / deviceMemory | pinned to 8 / 8 | same |
 | Language | script `en-US,en` + `webkit_web_context_set_preferred_languages` | script + `--accept-lang=en-US,en` |
-| Time zone | UTC in `getTimezoneOffset`, `Intl`, `Date#toString` | same |
+| Time zone | real zone; UTC in Strict, set in the engine (YouTube stops playing for a viewer on UTC) | same |
 | WebRTC | live, relay-only requested from script; removed in Strict | live, relay-only (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`) + script; removed in Strict |
 | Media devices | `enumerateDevices()` emptied, all permissions denied | same |
 | Permissions | every request denied | every request denied (12 kinds) |
@@ -64,7 +64,7 @@ hash twice, WebRTC availability.
 
 CI launches the browser **twice per platform** (two separate processes, so two
 seeds) and runs `scripts/privacy_check.py` over the two reports. The checker
-asserts the properties RustChrome claims and marks anything it cannot observe as
+asserts the properties Peramban Web claims and marks anything it cannot observe as
 `skip`, never as `pass`.
 
 Command:
@@ -113,7 +113,7 @@ means the project does not claim it at all.
 | Private Session by default | ephemeral `WebKitContext` on Linux; InPrivate tabs plus `ClearBrowsingDataAll` on Windows | **Partial** — enforced by configuration, and the probe cannot read storage APIs on its opaque origin, so it reports `skip` |
 | Canvas noise is per-session | seeded shim, salt rotated on every launch | **Verified** — probe: stable within a session, different across sessions |
 | User agent matches the engine | UA derived from the runtime version, never a hard-coded foreign browser | **Verified** — probe asserts engine consistency |
-| Normalised screen, cores, memory, language, timezone | injected payload plus engine switches | **Verified** — probe compares two sessions |
+| Normalised cores, memory, language (time zone in Strict only) | injected payload plus engine switches | **Verified** — probe compares two sessions |
 | WebGL and WebRTC neutralised in Strict mode | WebKitGTK settings; WebView2 feature removal | **Partial** — the settings are applied, but candidate gathering is not observable from the probe page |
 | Third-party cookies off, ITP / tracking prevention on | cookie manager policy and profile setting | **Partial** — set on both engines, not measured against a real third-party request |
 | Ad and tracker blocking | opt-in offline uBlock/EasyList rules + `##` cosmetic hiding, default-on tracker rules, per-site shield | **Partial** — request-level on Windows; navigation policy + JS guard on Linux, no blocked count |

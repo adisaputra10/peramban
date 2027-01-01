@@ -25,11 +25,13 @@ pub fn downloads_dir() -> PathBuf {
     d
 }
 
-/// A path inside `dir` that does not collide with an existing file.
-pub fn unique_path(dir: &Path, suggested: &str) -> PathBuf {
+/// A path inside `dir` that collides neither with an existing file nor with a
+/// `taken` path.
+pub fn unique_path(dir: &Path, suggested: &str, taken: &[&str]) -> PathBuf {
+    let free = |p: &Path| !p.exists() && !taken.iter().any(|t| Path::new(t) == p);
     let safe = sanitize_filename(suggested);
     let candidate = dir.join(&safe);
-    if !candidate.exists() {
+    if free(&candidate) {
         return candidate;
     }
     let p = Path::new(&safe);
@@ -43,15 +45,23 @@ pub fn unique_path(dir: &Path, suggested: &str) -> PathBuf {
         .unwrap_or_default();
     for n in 1..10_000 {
         let c = dir.join(format!("{stem} ({n}){ext}"));
-        if !c.exists() {
+        if free(&c) {
             return c;
         }
     }
     dir.join(format!("{stem}-{}{ext}", std::process::id()))
 }
 
-/// Best-effort file name from a download's URL.
+/// The name the engine picked, which already accounts for every form of
+/// `Content-Disposition`; failing that, a best effort from the header or URL.
 pub fn suggested_name(args: &ICoreWebView2DownloadStartingEventArgs, uri: &str) -> String {
+    let mut p = windows::core::PWSTR::null();
+    if unsafe { args.ResultFilePath(&mut p) }.is_ok() {
+        let path = unsafe { crate::webview::take(p) };
+        if let Some(name) = Path::new(&path).file_name() {
+            return sanitize_filename(&name.to_string_lossy());
+        }
+    }
     // Content-Disposition carries the real name when there is one.
     if let Some(op) = unsafe { args.DownloadOperation().ok() } {
         let mut cd = windows::core::PWSTR::null();
@@ -130,18 +140,20 @@ mod tests {
     fn unique_path_avoids_collisions() {
         let dir = std::env::temp_dir().join(format!("rc-dl-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let first = unique_path(&dir, "file.zip");
+        let first = unique_path(&dir, "file.zip", &[]);
         assert_eq!(first.file_name().unwrap(), "file.zip");
         std::fs::write(&first, b"x").unwrap();
-        let second = unique_path(&dir, "file.zip");
+        let second = unique_path(&dir, "file.zip", &[]);
         assert_eq!(second.file_name().unwrap(), "file (1).zip");
+        let third = unique_path(&dir, "file.zip", &[&second.to_string_lossy()]);
+        assert_eq!(third.file_name().unwrap(), "file (2).zip");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn traversal_is_neutralised() {
         let dir = std::env::temp_dir();
-        let p = unique_path(&dir, "../../evil.exe");
+        let p = unique_path(&dir, "../../evil.exe", &[]);
         // The file must land directly in `dir` and be a single path component:
         // dots may survive inside the name, separators must not.
         assert_eq!(p.parent().unwrap(), dir);

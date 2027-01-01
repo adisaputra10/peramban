@@ -15,10 +15,11 @@ which is the canonical document.
 * **Engine-consistent user agent.** WebKitGTK reports WebKit, WebView2 reports
   Chromium. A browser that lies about its engine is a fingerprint of its own.
 * **Normalised surface**: fixed screen size, 1× pixel ratio, 2 cores, 4 GB, English,
-  UTC, zero plugins.
+  zero plugins.
 * **Third-party cookies off**, ITP (Linux) / tracking prevention (Windows),
   DNS prefetch and hyperlink auditing off, WebRTC relay-only.
-* **Strict mode (opt-in)** removes WebGL and WebRTC entirely and will break sites.
+* **Strict mode (opt-in)** removes WebGL and WebRTC entirely, puts the clock in
+  UTC, and will break sites (YouTube among them).
 * **New Identity** wipes the data store, rotates the canvas salt and reopens one
   clean tab.
 

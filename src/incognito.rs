@@ -81,7 +81,7 @@ impl Incognito {
         shields: Vec<SiteShield>,
     ) {
         let window = ApplicationWindow::new(app);
-        window.set_title("Incognito - RustChrome");
+        window.set_title("Incognito - Peramban Web");
         window.set_default_size(1280, 800);
         window.set_icon_name(Some("web-browser"));
 
@@ -235,7 +235,15 @@ impl Incognito {
                             w.entry.select_region(0, -1);
                         }
                     }
-                    (true, "q") | (true, "Q") => std::process::exit(0),
+                    (true, "q") | (true, "Q") => {
+                        // Through each window's own close handler, so the main
+                        // one still clears its data and ends the session.
+                        if let Some(app) = w.upgrade().and_then(|w| w.window.application()) {
+                            for window in app.windows() {
+                                window.close();
+                            }
+                        }
+                    }
                     _ => return gtk::glib::Propagation::Proceed,
                 }
                 gtk::glib::Propagation::Stop
@@ -271,7 +279,7 @@ impl Incognito {
             self.entry.set_text(&tabs[idx].uri.borrow());
             self.stack.set_visible_child_name(&format!("incog-{id}"));
             self.window.set_title(&format!(
-                "{} - Incognito - RustChrome",
+                "{} - Incognito - Peramban Web",
                 tabs[idx].title.text()
             ));
         }
@@ -311,37 +319,53 @@ impl Incognito {
         let prefs = rc_core::store::Prefs::load();
         let filters = self.filters.clone();
         let shields = self.shields.clone();
+        let weak = self.me.borrow().clone();
         view.connect_decide_policy(move |v, decision, kind| {
-            if kind != PolicyDecisionType::NavigationAction {
+            let new_window = kind == PolicyDecisionType::NewWindowAction;
+            if kind != PolicyDecisionType::NavigationAction && !new_window {
                 return false;
             }
-            let Some(nav) = decision.downcast_ref::<NavigationPolicyDecision>() else {
+            let Some(action) = decision
+                .downcast_ref::<NavigationPolicyDecision>()
+                .and_then(|nav| nav.navigation_action())
+            else {
                 return false;
             };
-            let Some(target) = nav
-                .navigation_action()
-                .and_then(|a| a.request())
+            let Some(target) = action
+                .request()
                 .and_then(|r| r.uri())
                 .map(|s| s.to_string())
             else {
                 return false;
             };
+            // As in the main window: WebKit aborts if left to build the window.
+            if new_window {
+                if let Some(w) = weak.upgrade() {
+                    if rc_core::is_allowed_navigation(&target) {
+                        w.new_tab(&target);
+                    }
+                }
+                decision.ignore();
+                return true;
+            }
             let site = v.uri().map(|s| s.to_string());
             let site_host = site.as_deref().and_then(rc_core::features::host_of);
             let third = rc_core::features::host_of(&target)
                 .as_deref()
                 .zip(site_host.as_deref())
-                .map(|(a, b)| a != b);
+                .map(|(a, b)| filter::is_third_party(a, b));
+            // Opening a site by clicking a link is not a tracker request.
             if !rc_core::is_allowed_navigation(&target)
-                || filter::should_block(
-                    &filters,
-                    &shields,
-                    &target,
-                    site_host.as_deref(),
-                    third,
-                    prefs.block_ads,
-                    prefs.block_trackers,
-                )
+                || (!action.is_user_gesture()
+                    && filter::should_block(
+                        &filters,
+                        &shields,
+                        &target,
+                        site_host.as_deref(),
+                        third,
+                        prefs.block_ads,
+                        prefs.block_trackers,
+                    ))
             {
                 decision.ignore();
                 return true;
@@ -373,7 +397,7 @@ impl Incognito {
                 t.title.set_text(&title);
                 if w.active.get() == w.index_of(&t) {
                     w.window
-                        .set_title(&format!("{title} - Incognito - RustChrome"));
+                        .set_title(&format!("{title} - Incognito - Peramban Web"));
                 }
             });
         }
@@ -435,6 +459,13 @@ impl Incognito {
             self.window.close();
             return;
         }
+        let active = self.active.get();
+        if idx != active {
+            if idx < active {
+                self.active.set(active - 1);
+            }
+            return;
+        }
         let next = self.tabs.borrow()[idx.min(n - 1)].id;
         self.activate(next);
     }
@@ -447,7 +478,7 @@ impl Incognito {
 
     fn navigate(&self, tab: &IncogTab, input: &str) {
         let prefs = rc_core::store::Prefs::load();
-        let url = rc_core::normalize(input, &prefs.engine);
+        let url = rc_core::normalize_with(input, &prefs.template_for(&prefs.engine));
         if input.trim().is_empty() || url == INCOG_NEW_TAB {
             tab.view.load_html(&incog_new_tab_html(), None);
             tab.uri.borrow_mut().clear();

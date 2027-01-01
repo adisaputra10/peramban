@@ -1,6 +1,6 @@
 # Quality assurance
 
-What RustChrome is tested against, what the numbers are, and what is known to be
+What Peramban Web is tested against, what the numbers are, and what is known to be
 broken. Everything below comes from a GitHub Actions run on a real operating
 system — ubuntu-22.04 and windows-2022 — not from a developer machine.
 

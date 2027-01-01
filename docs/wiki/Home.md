@@ -1,6 +1,6 @@
-# RustChrome wiki
+# Peramban Web wiki
 
-RustChrome is a small, privacy-first desktop browser written in Rust. It uses the
+Peramban Web is a small, privacy-first desktop browser written in Rust. It uses the
 engine your system already has instead of shipping one: **GTK3 + WebKitGTK 4.1** on
 Linux, **Win32 + WebView2** on Windows. MIT licensed, no telemetry, no accounts, no
 sync server, no history database.

@@ -5,7 +5,7 @@ release notes stay on `main`-era tags and are not rewritten.
 
 ## Start here
 
-- [Landing page](../site/index.html) — what RustChrome is and how to install it.
+- [Landing page](../site/index.html) — what Peramban Web is and how to install it.
 - [Setup guide](SETUP.md) — one-command Linux/Windows installers, checksums, source builds.
 - [Release notes](releases/0.3.0.md) — what changed in 0.3.0.
 - [Wiki home](wiki/Home.md) — short, linked overview for new users.

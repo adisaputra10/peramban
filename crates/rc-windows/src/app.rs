@@ -5,7 +5,7 @@
 //! anyway. Handlers capture a tab id, never `self`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ use webview2_com::{
     HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     SourceChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -36,39 +36,70 @@ pub static STARTUP: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLoc
 
 // ---------------------------------------------------------------- global state
 
+type Action = Box<dyn FnOnce(&mut App)>;
+
 thread_local! {
     static APP: RefCell<Option<Rc<RefCell<App>>>> = const { RefCell::new(None) };
+    /// Actions waiting for the App, in order. See [`with_app`].
+    static PENDING: RefCell<VecDeque<Action>> = const { RefCell::new(VecDeque::new()) };
 }
+
+/// Work that waits for WebView2 and so must not run inside one of its event
+/// handlers: it does not deliver events to a nested message loop there.
+const WM_NEW_IDENTITY: u32 = WM_APP + 1;
+const WM_RECOVER_ENGINE: u32 = WM_APP + 2;
 
 pub fn install(app: Rc<RefCell<App>>) {
     APP.with(|c| *c.borrow_mut() = Some(app));
 }
 
-/// Run `f` with the app borrowed. Skipped (not panicked) if a handler fires
-/// while we are already inside a borrow — losing one redraw beats crashing.
-/// Callbacks the UI bridge could not deliver because `App` was already borrowed.
-/// Dropping a click silently is how an invisible bug survives; the count is
-/// reported by the smoke trace.
-pub static DROPPED_MESSAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Callbacks that found `App` already borrowed and had to wait. Reported by the
+/// smoke trace.
+pub static DEFERRED_MESSAGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Failed `SetBounds` calls. Non-zero means a webview is probably invisible.
 pub static BOUNDS_FAILURES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-pub fn with_app<F: FnOnce(&mut App)>(f: F) {
-    let rc = APP.with(|c| c.borrow().clone());
-    if let Some(rc) = rc {
-        match rc.try_borrow_mut() {
-            Ok(mut a) => f(&mut a),
-            Err(_) => {
-                // Re-entrant callback: the previous handler is still holding the
-                // App. The action is lost, so at least make it countable.
-                DROPPED_MESSAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
+/// Run `f` with the app borrowed. Win32 and WebView2 can call back while a
+/// handler is still running (a modal dialog, a window resize); the action then
+/// runs as soon as that handler is done, in order, instead of being lost.
+pub fn with_app<F: FnOnce(&mut App) + 'static>(f: F) {
+    let Some(app) = APP.with(|c| c.borrow().clone()) else {
+        return;
+    };
+    if app.try_borrow_mut().is_err() {
+        DEFERRED_MESSAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    PENDING.with(|q| q.borrow_mut().push_back(Box::new(f)));
+    run_pending(&app);
+}
+
+fn run_pending(app: &Rc<RefCell<App>>) {
+    while let Ok(mut a) = app.try_borrow_mut() {
+        // Popped in its own statement: `f` may queue more.
+        let next = PENDING.with(|q| q.borrow_mut().pop_front());
+        let Some(f) = next else { return };
+        f(&mut a);
     }
 }
 
 // ------------------------------------------------------------------------ tab
+
+/// A page waiting for the window it asked to open. WebView2 holds the page's
+/// script until the deferral completes, so dropping this always completes it.
+struct Popup {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+impl Drop for Popup {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.args.SetHandled(true);
+            let _ = self.deferral.Complete();
+        }
+    }
+}
 
 struct Tab {
     id: u64,
@@ -78,6 +109,22 @@ struct Tab {
     url: String,
     zoom: f64,
     scripts: Vec<String>,
+    /// Bumped whenever the scripts are reinstalled, so an id that arrives late
+    /// can be told apart from a current one.
+    script_gen: u32,
+    /// The latest navigation. Events of a superseded one are ignored.
+    nav_id: u64,
+    /// The user pressed Stop on the current navigation.
+    stopped: bool,
+    /// Address to show for the page we are about to render ourselves; those
+    /// load as `data:` URLs, which must never reach the address bar.
+    own_url: Option<String>,
+    /// An error or crash page is showing for `url`; Reload means "try again".
+    failed: bool,
+    in_private: bool,
+    popup: Option<Popup>,
+    /// The tab whose page opened this one as a popup.
+    opener: Option<u64>,
     /// The navigation the tab is supposed to end up on. `Some("")` means the
     /// new-tab page. Kept until a load succeeds so a cancelled navigation can
     /// be re-issued instead of leaving the tab blank.
@@ -136,6 +183,9 @@ pub struct App {
     /// The runtime can make the tab strip a drag area. Without that the window
     /// could not be moved, so the system title bar stays.
     titlebar_supported: bool,
+    /// Recent engine and UI crashes, so a crash loop ends in an error message.
+    crashes: Vec<Instant>,
+    recovering: bool,
 }
 
 impl App {
@@ -191,6 +241,8 @@ impl App {
             },
             compat_results: Vec::new(),
             titlebar_supported: true,
+            crashes: Vec::new(),
+            recovering: false,
         }
     }
 
@@ -203,7 +255,7 @@ impl App {
                 "restoring {} tab(s) after a crash",
                 prev.tabs.len()
             ));
-            for url in prev.tabs.iter().take(20) {
+            for url in prev.tabs.iter().filter(|u| is_web_url(u)).take(20) {
                 self.new_tab(Some(url.clone()), true);
             }
         }
@@ -213,21 +265,29 @@ impl App {
         ));
         self.apply_titlebar();
         self.apply_frame_theme();
-        let env = self.env.clone();
-        let hwnd = self.hwnd;
-        let in_private = !self.prefs.keep_session;
-        let r = webview::create_controller(&env, hwnd, in_private, move |res| {
-            with_app(|a| a.on_chrome_ready(res));
-        });
-        if let Err(e) = r {
-            self.fatal(&e);
+        if !self.create_chrome() {
             return;
         }
-        self.new_tab(None, true);
-        if store::Prefs::first_run() {
-            self.open_internal_page("setup");
-            store::Prefs::mark_setup_seen();
+        let automated = self.smoke || self.probe.is_some() || self.compat.is_some();
+        if !automated && !self.prefs.setup_seen {
+            self.new_tab(Some(format!("{INTERNAL}setup")), true);
+            self.prefs.setup_seen = true;
+            let _ = self.prefs.save();
+        } else {
+            self.new_tab(None, true);
         }
+    }
+
+    /// Request the webview for the browser's own UI.
+    fn create_chrome(&mut self) -> bool {
+        let in_private = !self.prefs.keep_session;
+        let r = webview::create_controller(&self.env, self.hwnd, in_private, move |res| {
+            with_app(|a| a.on_chrome_ready(res));
+        });
+        if let Err(e) = &r {
+            self.fatal(e);
+        }
+        r.is_ok()
     }
 
     /// In `--smoke-test` mode write progress to a log next to the result file
@@ -258,11 +318,11 @@ impl App {
             return;
         }
         let text = format!(
-            "RustChrome could not start its browser engine.\n\n{msg}\n\n\
-             Install or repair the Microsoft Edge WebView2 Runtime, then start RustChrome again:\n\
+            "Peramban Web could not start its browser engine.\n\n{msg}\n\n\
+             Install or repair the Microsoft Edge WebView2 Runtime, then start Peramban Web again:\n\
              https://developer.microsoft.com/microsoft-edge/webview2/",
         );
-        window::message_box(self.hwnd, &text, "RustChrome");
+        window::message_box(self.hwnd, &text, "Peramban Web");
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
@@ -341,6 +401,14 @@ impl App {
                 Ok(())
             }));
             let _ = created.webview.add_PermissionRequested(&h, &mut token);
+
+            let mut token = 0i64;
+            let h = ProcessFailedEventHandler::create(Box::new(|_s, args| {
+                let kind = failure_kind(args);
+                with_app(move |a| a.on_process_failed(None, kind));
+                Ok(())
+            }));
+            let _ = created.webview.add_ProcessFailed(&h, &mut token);
         }
 
         unsafe {
@@ -377,18 +445,48 @@ impl App {
     // ------------------------------------------------------------------- tabs
 
     pub fn new_tab(&mut self, url: Option<String>, activate: bool) {
-        self.new_tab_inner(url, activate, false);
+        self.new_tab_inner(url, activate, false, !self.prefs.keep_session, None);
     }
 
     /// A tab with its own InPrivate WebView2 controller: separate cookie jar,
     /// cache and storage, isolated from the rest of the window.
     pub fn new_incognito_tab(&mut self) {
-        self.new_tab_inner(None, true, true);
+        self.new_tab_inner(None, true, true, true, None);
         self.notice = Some("Incognito tab: isolated InPrivate storage".into());
         self.push_state();
     }
 
-    fn new_tab_inner(&mut self, url: Option<String>, activate: bool, incognito: bool) {
+    /// A link or popup opened by tab `opener`. It stays incognito when the
+    /// opener is, otherwise its URL and cookies would land in the normal
+    /// session. The page gets the real window, which "Sign in with…" popups
+    /// need to report back to the page that opened them.
+    fn open_from(&mut self, opener: u64, url: String, popup: Option<Popup>) {
+        let Some(t) = self.tabs.iter().find(|t| t.id == opener) else {
+            return;
+        };
+        let (incognito, in_private) = (t.incognito, t.in_private);
+        let url = if url == "about:blank" {
+            String::new()
+        } else {
+            url
+        };
+        let linked = popup.is_some();
+        self.new_tab_inner(Some(url), true, incognito, in_private, popup);
+        if linked {
+            if let Some(t) = self.tabs.last_mut() {
+                t.opener = Some(opener);
+            }
+        }
+    }
+
+    fn new_tab_inner(
+        &mut self,
+        url: Option<String>,
+        activate: bool,
+        incognito: bool,
+        in_private: bool,
+        popup: Option<Popup>,
+    ) {
         let id = self.next_id;
         self.next_id += 1;
         let url = url.unwrap_or_default();
@@ -400,6 +498,14 @@ impl App {
             url: url.clone(),
             zoom: self.prefs.zoom,
             scripts: Vec::new(),
+            script_gen: 0,
+            nav_id: 0,
+            stopped: false,
+            own_url: None,
+            failed: false,
+            in_private,
+            popup,
+            opener: None,
             wants: Some(url),
             retries: 0,
             loading: false,
@@ -409,29 +515,37 @@ impl App {
         if activate || self.tabs.len() == 1 {
             self.active = self.tabs.len() - 1;
         }
+        self.create_tab_view(id, in_private);
+        self.relayout();
+        self.push_state();
+    }
 
-        let env = self.env.clone();
-        let hwnd = self.hwnd;
-        let in_private = incognito || !self.prefs.keep_session;
-        let r = webview::create_controller(&env, hwnd, in_private, move |res| {
-            with_app(|a| a.on_controller(id, res));
+    fn create_tab_view(&mut self, id: u64, in_private: bool) {
+        let r = webview::create_controller(&self.env, self.hwnd, in_private, move |res| {
+            with_app(move |a| a.on_controller(id, res));
         });
         if let Err(e) = r {
             self.on_controller(id, Err(e));
         }
-        self.relayout();
-        self.push_state();
     }
 
     fn on_controller(&mut self, id: u64, res: Result<webview::Created, String>) {
         self.trace(&format!("tab {id} controller: ok={}", res.is_ok()));
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            // Closed while its webview was still being created.
+            if let Ok(created) = res {
+                unsafe {
+                    let _ = created.controller.Close();
+                }
+            }
             return;
         };
         match res {
             Err(e) => {
                 self.trace(&format!("tab {id} failed: {e}"));
                 self.tabs[idx].title = "Tab failed".to_string();
+                self.tabs[idx].popup = None;
+                self.notice = Some(format!("A tab could not be created: {e}"));
                 self.push_state();
                 if self.smoke {
                     let out = std::env::var("RUSTCHROME_SMOKE_OUT")
@@ -440,13 +554,7 @@ impl App {
                     unsafe {
                         let _ = DestroyWindow(self.hwnd);
                     }
-                    return;
                 }
-                window::message_box(
-                    self.hwnd,
-                    &format!("A tab could not be created.\n\n{e}"),
-                    "RustChrome",
-                );
             }
             Ok(created) => {
                 let is_active = idx == self.active;
@@ -457,6 +565,7 @@ impl App {
                     None
                 };
                 privacy::set_user_agent(&created.webview, ua.as_deref());
+                privacy::set_utc_clock(&created.webview, self.prefs.antifp && self.prefs.strict);
                 let zoom = self.tabs[idx].zoom;
                 unsafe {
                     let _ = created.controller.SetZoomFactor(zoom);
@@ -465,8 +574,15 @@ impl App {
                 }
                 self.wire_events(&created.webview, &created.controller, id);
                 self.tabs[idx].controller = Some(created.controller);
-                self.tabs[idx].webview = Some(created.webview);
+                self.tabs[idx].webview = Some(created.webview.clone());
                 self.reinstall_scripts(idx);
+
+                // The engine loads the address itself in a window it was given.
+                if let Some(popup) = self.tabs[idx].popup.take() {
+                    if unsafe { popup.args.SetNewWindow(&created.webview) }.is_ok() {
+                        self.tabs[idx].wants = None;
+                    }
+                }
 
                 let wants = self.tabs[idx].wants.clone();
                 if let Some(url) = wants {
@@ -530,12 +646,15 @@ impl App {
                     } else {
                         String::new()
                     };
-                    let blocked = with_app_value(|a| a.should_block_for(id, &uri)).unwrap_or(false);
-                    let allowed = rc_core::is_allowed_navigation(&uri) && !blocked;
+                    // Filters do not apply here: opening a site from the address
+                    // bar or a link is never an ad or tracker request.
+                    let allowed = rc_core::is_allowed_navigation(&uri);
                     if !allowed {
                         let _ = args.SetCancel(true);
                     }
-                    with_app(move |a| a.on_nav_starting(id, uri, allowed));
+                    let mut nav_id = 0u64;
+                    let _ = args.NavigationId(&mut nav_id);
+                    with_app(move |a| a.on_nav_starting(id, nav_id, uri, allowed));
                 }
                 Ok(())
             }));
@@ -574,17 +693,25 @@ impl App {
 
             // -- navigation finished
             let h = NavigationCompletedEventHandler::create(Box::new(move |_s, args| {
-                let (ok, status) = match &args {
+                let (ok, status, http, nav_id) = match &args {
                     Some(a) => {
+                        let mut nav_id = 0u64;
+                        let _ = a.NavigationId(&mut nav_id);
+                        let mut http = 0i32;
+                        if let Ok(a2) = a.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                            let _ = a2.HttpStatusCode(&mut http);
+                        }
                         let mut b = BOOL(0);
                         let _ = a.IsSuccess(&mut b);
                         let mut s = COREWEBVIEW2_WEB_ERROR_STATUS(0);
                         let _ = a.WebErrorStatus(&mut s);
-                        (b.as_bool(), s.0)
+                        // An HTTP error is still a page the server sent, often a
+                        // useful one; only a missing response gets our own.
+                        (b.as_bool() || http >= 400, s.0, http, nav_id)
                     }
-                    None => (false, 0),
+                    None => (false, 0, 0, 0),
                 };
-                with_app(move |a| a.on_nav_completed(id, ok, status));
+                with_app(move |a| a.on_nav_completed(id, nav_id, ok, status, http));
                 Ok(())
             }));
             let mut t = 0i64;
@@ -594,20 +721,41 @@ impl App {
             let h = NewWindowRequestedEventHandler::create(Box::new(move |_s, args| {
                 if let Some(args) = args {
                     let mut p = PWSTR::null();
-                    if args.Uri(&mut p).is_ok() {
-                        let uri = webview::take(p);
+                    let uri = match args.Uri(&mut p) {
+                        Ok(()) => webview::take(p),
+                        Err(_) => String::new(),
+                    };
+                    let mut wanted = BOOL(0);
+                    let _ = args.IsUserInitiated(&mut wanted);
+                    if !wanted.as_bool() || !rc_core::is_allowed_navigation(&uri) {
                         let _ = args.SetHandled(true);
-                        if !uri.is_empty() {
-                            with_app(move |a| a.new_tab(Some(uri), true));
-                        }
-                    } else {
-                        let _ = args.SetHandled(true);
+                        with_app(move |a| {
+                            a.notice = Some("Pop-up blocked".into());
+                            a.push_state();
+                        });
+                        return Ok(());
                     }
+                    let popup = match args.GetDeferral() {
+                        Ok(deferral) => Some(Popup { args, deferral }),
+                        Err(_) => {
+                            let _ = args.SetHandled(true);
+                            None
+                        }
+                    };
+                    with_app(move |a| a.open_from(id, uri, popup));
                 }
                 Ok(())
             }));
             let mut t = 0i64;
             let _ = wv.add_NewWindowRequested(&h, &mut t);
+
+            // -- window.close() from a popup
+            let h = WindowCloseRequestedEventHandler::create(Box::new(move |_s, _a| {
+                with_app(move |a| a.close_tab(id));
+                Ok(())
+            }));
+            let mut t = 0i64;
+            let _ = wv.add_WindowCloseRequested(&h, &mut t);
 
             // -- permissions: deny everything, like the Linux build
             // Deny unless the user has an explicit per-site allow rule.
@@ -639,7 +787,9 @@ impl App {
             // -- downloads
             let h = DownloadStartingEventHandler::create(Box::new(move |_s, args| {
                 if let Some(args) = args {
-                    with_app(move |a| a.on_download(args));
+                    // The destination must be set before this handler returns;
+                    // when that is impossible the engine's own default applies.
+                    with_app_value(|a| a.on_download(args));
                 }
                 Ok(())
             }));
@@ -649,8 +799,9 @@ impl App {
             }
 
             // -- renderer crash
-            let h = ProcessFailedEventHandler::create(Box::new(move |_s, _a| {
-                with_app(move |a| a.on_process_failed(id));
+            let h = ProcessFailedEventHandler::create(Box::new(move |_s, args| {
+                let kind = failure_kind(args);
+                with_app(move |a| a.on_process_failed(Some(id), kind));
                 Ok(())
             }));
             let mut t = 0i64;
@@ -659,9 +810,17 @@ impl App {
             // -- keyboard
             let h = AcceleratorKeyPressedEventHandler::create(Box::new(move |_s, args| {
                 if let Some(args) = args {
+                    // Releasing a key reports it a second time.
+                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(0);
+                    let _ = args.KeyEventKind(&mut kind);
+                    if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP
+                        || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP
+                    {
+                        return Ok(());
+                    }
                     let mut vk = 0u32;
                     let _ = args.VirtualKey(&mut vk);
-                    if with_app_handled(move |a| a.on_key(vk)) {
+                    if with_app_value(|a| a.on_key(vk)).unwrap_or(false) {
                         let _ = args.SetHandled(true);
                     }
                 }
@@ -677,18 +836,25 @@ impl App {
     /// Per-site shield + EasyList-derived filter decision for a request URL.
     /// `site` is the requesting tab's document URL.
     fn should_block_for(&self, id: u64, uri: &str) -> bool {
+        if !self.prefs.block_ads && !self.prefs.block_trackers {
+            return false;
+        }
         let site = self
             .tabs
             .iter()
             .find(|t| t.id == id)
             .map(|t| t.url.as_str())
             .filter(|u| !u.is_empty() && !u.starts_with("about:"));
+        // The page itself, as opposed to something the page loads.
+        if site == Some(uri) {
+            return false;
+        }
         let site_host = site.and_then(rc_core::features::host_of);
         let target_host = rc_core::features::host_of(uri);
         let third = target_host
             .as_deref()
             .zip(site_host.as_deref())
-            .map(|(a, b)| a != b);
+            .map(|(a, b)| rc_core::filter::is_third_party(a, b));
         rc_core::filter::should_block(
             &self.filters,
             &self.shields,
@@ -709,57 +875,57 @@ impl App {
         };
         let old = std::mem::take(&mut self.tabs[idx].scripts);
         privacy::remove_scripts(&wv, &old);
+        self.tabs[idx].script_gen += 1;
+        let gen = self.tabs[idx].script_gen;
 
         if self.prefs.antifp {
             let js = privacy::antifp_js(self.seed, self.prefs.strict);
             privacy::add_script(&wv, &js, move |sid| {
-                with_app(move |a| a.track_script(id, sid))
+                with_app(move |a| a.track_script(id, gen, sid))
             });
         }
-        if self.prefs.block_ads || self.prefs.block_trackers {
-            let hosts = rc_core::filter::guard_hosts(
-                &self.filters,
-                self.prefs.block_ads,
-                self.prefs.block_trackers,
-            );
-            let default = self.prefs.block_ads || self.prefs.block_trackers;
-            let cosmetics: &[rc_core::filter::CosmeticRule] = if self.prefs.block_ads {
-                &self.filters.cosmetics
-            } else {
-                &[]
-            };
-            let js = rc_core::filter::guard_js(&hosts, &self.shields, default, cosmetics);
+        // Only the element hiding: requests are filtered in the engine here, so
+        // the script's own fetch/XHR patches would just be something for a page
+        // to trip over.
+        if self.prefs.block_ads {
+            let js = rc_core::filter::guard_js(&[], &self.shields, true, &self.filters.cosmetics);
             privacy::add_script(&wv, &js, move |sid| {
-                with_app(move |a| a.track_script(id, sid))
+                with_app(move |a| a.track_script(id, gen, sid))
             });
         }
         if self.prefs.force_dark {
             privacy::add_script(&wv, &privacy::force_dark_js(), move |sid| {
-                with_app(move |a| a.track_script(id, sid))
+                with_app(move |a| a.track_script(id, gen, sid))
             });
         }
         for us in store::load_userscripts() {
             privacy::add_script(&wv, &us.code, move |sid| {
-                with_app(move |a| a.track_script(id, sid))
+                with_app(move |a| a.track_script(id, gen, sid))
             });
         }
     }
 
-    fn track_script(&mut self, tab_id: u64, script_id: String) {
+    fn track_script(&mut self, tab_id: u64, gen: u32, script_id: String) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            t.scripts.push(script_id);
+            if t.script_gen == gen {
+                t.scripts.push(script_id);
+            } else if let Some(wv) = &t.webview {
+                // Replaced before its id arrived.
+                privacy::remove_scripts(wv, &[script_id]);
+            }
         }
     }
 
     // ------------------------------------------------------------- navigation
 
     /// Render one of the internal pages the GTK build also has
-    /// (about:rustchrome-bookmarks / -extensions).
-    fn open_internal_page(&mut self, which: &str) {
-        let Some(wv) = self.tabs.get(self.active).and_then(|t| t.webview.clone()) else {
-            return;
-        };
+    /// (about:rustchrome-bookmarks / -extensions). `false`: no such page.
+    fn show_internal_page(&mut self, idx: usize, which: &str) -> bool {
         let html = match which {
+            "newtab" => {
+                self.show_new_tab(idx);
+                return true;
+            }
             "bookmarks" => pages::bookmarks_html(&self.bookmarks),
             "extensions" => pages::extensions_html(
                 &store::userscript_files(),
@@ -767,23 +933,32 @@ impl App {
             ),
             "privacy" => rc_core::dashboard::dashboard_html(&self.build_dashboard()),
             "setup" => rc_core::setup::setup_html(&self.prefs),
-            _ => return,
+            _ => return false,
         };
-        let idx = self.active;
         self.tabs[idx].is_new_tab = true;
-        self.tabs[idx].url.clear();
-        self.tabs[idx].wants = Some(String::new());
+        self.tabs[idx].wants = Some(format!("{INTERNAL}{which}"));
         self.tabs[idx].title = match which {
             "bookmarks" => "Bookmarks",
             "extensions" => "Extensions",
-            "setup" => "Set up RustChrome",
+            "setup" => "Set up Peramban Web",
             _ => "Privacy",
         }
         .to_string();
-        unsafe {
-            let _ = wv.NavigateToString(&HSTRING::from(html));
-        }
+        self.show_own_page(idx, &html, String::new());
         self.push_state();
+        true
+    }
+
+    /// Render a page of our own, showing `url` as its address.
+    fn show_own_page(&mut self, idx: usize, html: &str, url: String) -> bool {
+        let Some(wv) = self.tabs.get(idx).and_then(|t| t.webview.clone()) else {
+            return false;
+        };
+        let t = &mut self.tabs[idx];
+        t.failed = !url.is_empty();
+        t.url = url.clone();
+        t.own_url = Some(url);
+        unsafe { wv.NavigateToString(&HSTRING::from(html)) }.is_ok()
     }
 
     fn finish_compat(&mut self) {
@@ -869,8 +1044,12 @@ impl App {
             },
             Row {
                 name: "Time zone".into(),
-                state: on(antifp),
-                note: "UTC in getTimezoneOffset, Intl and Date#toString".into(),
+                state: on(antifp && strict),
+                note: if antifp && strict {
+                    "UTC, set in the engine: every way of reading the clock agrees".into()
+                } else {
+                    "your real zone; Strict mode uses UTC, which some sites refuse (YouTube)".into()
+                },
             },
             Row {
                 name: "Languages".into(),
@@ -939,16 +1118,16 @@ impl App {
                 "Not anonymity and not Tor. A page that runs JavaScript can still infer things about the machine.".into(),
                 "WebGL and WebRTC cannot be switched off in the engine; they are coerced (Strict removes them in script).".into(),
                 "Font metrics and the GPU model cannot be normalised.".into(),
-                "The WebView2 runtime auto-updates, so the Chromium fingerprint surface can change without a RustChrome release.".into(),
+                "The WebView2 runtime auto-updates, so the Chromium fingerprint surface can change without a Peramban Web release.".into(),
                 "No blocker statistics: the engine does not report how many requests tracking prevention stopped.".into(),
             ],
         }
     }
 
     fn show_new_tab(&mut self, idx: usize) {
-        let Some(wv) = self.tabs.get(idx).and_then(|t| t.webview.clone()) else {
+        if self.tabs.get(idx).is_none_or(|t| t.webview.is_none()) {
             return;
-        };
+        }
         if let Some(first) = self.compat_queue.first().cloned() {
             self.compat_queue.remove(0);
             self.load_in(idx, &first);
@@ -957,27 +1136,34 @@ impl App {
         let html = if self.probe.is_some() {
             rc_core::privacy::probe_html()
         } else {
-            pages::new_tab_html(&self.prefs.engine, &self.prefs.palette())
+            pages::new_tab_html(
+                &self.prefs.engine,
+                self.prefs.engine_label(),
+                &self.prefs.template_for(&self.prefs.engine),
+                &self.prefs.palette(),
+            )
         };
         self.tabs[idx].wants = Some(String::new());
-        self.tabs[idx].url.clear();
         self.tabs[idx].is_new_tab = true;
         self.tabs[idx].title = "New Tab".to_string();
-        let hr = unsafe { wv.NavigateToString(&HSTRING::from(html)) };
-        self.trace(&format!(
-            "tab {} new tab page: {:?}",
-            self.tabs[idx].id,
-            hr.is_ok()
-        ));
+        let ok = self.show_own_page(idx, &html, String::new());
+        self.trace(&format!("tab {} new tab page: {ok:?}", self.tabs[idx].id));
     }
 
     fn load_in(&mut self, idx: usize, url: &str) {
+        if let Some(which) = url.strip_prefix(INTERNAL) {
+            if self.show_internal_page(idx, which) {
+                return;
+            }
+        }
         let Some(wv) = self.tabs.get(idx).and_then(|t| t.webview.clone()) else {
             return;
         };
         self.tabs[idx].wants = Some(url.to_string());
         self.tabs[idx].url = url.to_string();
         self.tabs[idx].is_new_tab = false;
+        self.tabs[idx].failed = false;
+        self.tabs[idx].own_url = None;
         let hr = unsafe { wv.Navigate(&HSTRING::from(url)) };
         self.trace(&format!(
             "tab {} navigate {url}: {:?}",
@@ -1010,8 +1196,50 @@ impl App {
         }
     }
 
+    fn reload_active(&mut self) {
+        let idx = self.active;
+        let Some(t) = self.tabs.get(idx) else { return };
+        if t.failed {
+            let url = t.url.clone();
+            self.load_in(idx, &url);
+        } else if let Some(wv) = &t.webview {
+            unsafe {
+                let _ = wv.Reload();
+            }
+        }
+        self.push_state();
+    }
+
+    fn stop_active(&mut self) {
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.stopped = true;
+        }
+        self.with_active(|wv| unsafe {
+            let _ = wv.Stop();
+        });
+    }
+
+    /// Show the address of the page that is really there, after a navigation
+    /// that left it in place (a download, a cancelled load).
+    fn restore_address(&mut self, idx: usize) {
+        let t = &mut self.tabs[idx];
+        let Some(wv) = &t.webview else { return };
+        let mut p = PWSTR::null();
+        let source = match unsafe { wv.Source(&mut p) } {
+            Ok(()) => unsafe { webview::take(p) },
+            Err(_) => return,
+        };
+        if is_own_address(&source) {
+            t.url.clear();
+            t.is_new_tab = true;
+        } else {
+            t.url = source;
+            t.is_new_tab = false;
+        }
+    }
+
     pub fn navigate_active(&mut self, input: &str) {
-        let url = rc_core::normalize(input, &self.prefs.engine);
+        let url = rc_core::normalize_with(input, &self.prefs.template_for(&self.prefs.engine));
         if url.is_empty() {
             return;
         }
@@ -1028,15 +1256,30 @@ impl App {
         self.push_state();
     }
 
-    fn on_nav_starting(&mut self, id: u64, uri: String, allowed: bool) {
+    fn on_nav_starting(&mut self, id: u64, nav_id: u64, uri: String, allowed: bool) {
         self.trace(&format!(
             "tab {id} nav starting: allowed={allowed} uri={uri:?}"
         ));
+        // A cancelled navigation (mailto:, an app link) leaves the page alone.
+        if !allowed {
+            return;
+        }
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.loading = true;
-            if allowed && !uri.is_empty() && uri != "about:blank" {
+            t.nav_id = nav_id;
+            t.stopped = false;
+            if !is_own_address(&uri) {
                 t.url = uri;
                 t.is_new_tab = false;
+                t.failed = false;
+                t.own_url = None;
+            } else if let Some(url) = t.own_url.take() {
+                t.url = url;
+            } else if uri != "about:blank" {
+                // Back or forward to one of our own pages.
+                t.url.clear();
+                t.is_new_tab = true;
+                t.failed = false;
             }
         }
         self.push_state();
@@ -1044,7 +1287,7 @@ impl App {
 
     fn on_source(&mut self, id: u64, uri: String) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-            if uri != "about:blank" {
+            if !is_own_address(&uri) {
                 t.url = uri;
                 t.is_new_tab = false;
             }
@@ -1064,48 +1307,58 @@ impl App {
         }
         if let Some(title) = active_title {
             let title = if title.is_empty() {
-                "RustChrome".to_string()
+                "Peramban Web".to_string()
             } else {
-                format!("{title} - RustChrome")
+                format!("{title} - Peramban Web")
             };
             window::set_title(self.hwnd, &title);
         }
         self.push_state();
     }
 
-    fn on_nav_completed(&mut self, id: u64, ok: bool, status: i32) {
-        self.trace(&format!("tab {id} nav completed: ok={ok} status={status}"));
-        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-            t.loading = false;
+    fn on_nav_completed(&mut self, id: u64, nav_id: u64, ok: bool, status: i32, http: i32) {
+        self.trace(&format!(
+            "tab {id} nav completed: ok={ok} status={status} http={http}"
+        ));
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        // The initial about:blank, or a load replaced by a newer one.
+        if self.tabs[idx].nav_id != nav_id {
+            return;
         }
+        self.tabs[idx].loading = false;
         // WebView2 cancels the initial about:blank navigation when a controller
         // is created and we immediately load a page. That is not a failure, and
         // it must not produce an error page or fail the smoke test.
         let canceled = status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED.0;
-        if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
-            if ok {
-                self.tabs[idx].wants = None;
-                self.tabs[idx].retries = 0;
-            } else if canceled && self.tabs[idx].wants.is_some() {
-                self.retry_navigation(idx);
+        // What a navigation ends with when it turns into a download.
+        let downloaded = status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED.0;
+        if ok {
+            self.tabs[idx].wants = None;
+            self.tabs[idx].retries = 0;
+        } else if canceled && self.tabs[idx].wants.is_some() && !self.tabs[idx].stopped {
+            self.retry_navigation(idx);
+        } else {
+            self.tabs[idx].wants = None;
+            let url = self.tabs[idx].url.clone();
+            if canceled || downloaded {
+                self.restore_address(idx);
+            } else if !url.is_empty() {
+                let html = pages::error_html(
+                    "This site can\u{2019}t be reached",
+                    &url,
+                    &format!(
+                        "Network error (status {status}). Check the address, or your network \
+                         connection, then try again."
+                    ),
+                    &self.prefs.palette(),
+                );
+                self.show_own_page(idx, &html, url);
             }
         }
-        if !ok && !canceled {
-            if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
-                let url = self.tabs[idx].url.clone();
-                if !url.is_empty() && url != "about:blank" {
-                    let html = pages::error_html(
-                        &url,
-                        &format!("Network error (status {status})."),
-                        &self.prefs.palette(),
-                    );
-                    if let Some(wv) = self.tabs[idx].webview.clone() {
-                        unsafe {
-                            let _ = wv.NavigateToString(&HSTRING::from(html));
-                        }
-                    }
-                }
-            }
+        if idx != self.active {
+            self.suspend_tab(idx);
         }
         if ok && id == self.tabs.first().map(|t| t.id).unwrap_or(0) {
             if let (Some(start), Ok(path)) =
@@ -1127,9 +1380,9 @@ impl App {
             // succeeded. Gated behind an env var until the UI is confirmed to
             // render on a real desktop, so packaging still runs.
             self.trace(&format!(
-                "ui messages: {} dropped: {} bounds_failures: {}",
+                "ui messages: {} deferred: {} bounds_failures: {}",
                 self.ui_msgs,
-                DROPPED_MESSAGES.load(std::sync::atomic::Ordering::Relaxed),
+                DEFERRED_MESSAGES.load(std::sync::atomic::Ordering::Relaxed),
                 BOUNDS_FAILURES.load(std::sync::atomic::Ordering::Relaxed)
             ));
             let strict_ui = std::env::var("RUSTCHROME_STRICT_UI").is_ok();
@@ -1173,45 +1426,142 @@ impl App {
         self.push_state();
     }
 
-    fn on_process_failed(&mut self, id: u64) {
-        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-            t.loading = false;
-            t.title = "Page crashed".to_string();
+    /// `id` is the tab that reported it, `None` the browser's own UI. Only two
+    /// kinds need us: the engine restarts its GPU and utility processes itself.
+    fn on_process_failed(&mut self, id: Option<u64>, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
+        self.trace(&format!("process failed: tab={id:?} kind={}", kind.0));
+        if self.closing {
+            return;
+        }
+        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+            // Every webview reports this one.
+            if !self.recovering {
+                self.recovering = true;
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_RECOVER_ENGINE, WPARAM(0), LPARAM(0));
+                }
+            }
+            return;
+        }
+        if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+            return;
+        }
+        let Some(id) = id else {
+            if self.note_crash() {
+                if let Some(ch) = &self.chrome {
+                    chrome::load(&ch.webview);
+                }
+            }
+            return;
+        };
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let t = &mut self.tabs[idx];
+        t.loading = false;
+        t.wants = None;
+        t.title = "Page crashed".to_string();
+        let url = t.url.clone();
+        if url.is_empty() {
+            self.show_new_tab(idx);
+        } else {
+            let html = pages::error_html(
+                "This page crashed",
+                &url,
+                "Reload to open it again.",
+                &self.prefs.palette(),
+            );
+            self.show_own_page(idx, &html, url);
         }
         self.push_state();
+    }
+
+    /// Record a crash we are about to recover from. Gives up, with a message,
+    /// when they follow each other too quickly for recovery to help.
+    fn note_crash(&mut self) -> bool {
+        self.crashes
+            .retain(|t| t.elapsed() < Duration::from_secs(60));
+        self.crashes.push(Instant::now());
+        if self.crashes.len() > 3 {
+            self.closing = true;
+            self.fatal("The browser engine keeps crashing.");
+            return false;
+        }
+        true
+    }
+
+    /// Reattach the UI and every tab to a new engine.
+    fn rebuild(&mut self, env: ICoreWebView2Environment) {
+        self.env = env;
+        self.recovering = false;
+        self.chrome = None;
+        if !self.create_chrome() {
+            return;
+        }
+        for idx in 0..self.tabs.len() {
+            let t = &mut self.tabs[idx];
+            t.controller = None;
+            t.webview = None;
+            t.scripts.clear();
+            t.popup = None;
+            t.loading = false;
+            t.retries = 0;
+            t.wants = Some(t.url.clone());
+            let (id, in_private) = (t.id, t.in_private);
+            self.create_tab_view(id, in_private);
+        }
+        self.notice = Some("The browser engine was restarted".into());
     }
 
     /// Background tabs are hidden, lowered to WebView2's low-memory target and
     /// suspended; the active tab is resumed and restored to normal memory first.
     /// Together this is the Chrome-style tab memory saver.
     fn sync_tab_memory(&mut self) {
-        let active = self.active;
-        for (i, tab) in self.tabs.iter().enumerate() {
+        for i in 0..self.tabs.len() {
+            if i != self.active {
+                self.suspend_tab(i);
+                continue;
+            }
+            let tab = &self.tabs[i];
             let (Some(ctrl), Some(wv)) = (tab.controller.clone(), tab.webview.clone()) else {
                 continue;
             };
             unsafe {
-                if i == active {
-                    if let Ok(w3) = wv.cast::<ICoreWebView2_3>() {
-                        let _ = w3.Resume();
-                    }
-                    if let Ok(w19) = wv.cast::<ICoreWebView2_19>() {
-                        let _ = w19.SetMemoryUsageTargetLevel(
-                            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-                        );
-                    }
-                    let _ = ctrl.SetIsVisible(true);
-                } else {
-                    let _ = ctrl.SetIsVisible(false);
-                    if let Ok(w19) = wv.cast::<ICoreWebView2_19>() {
-                        let _ = w19
-                            .SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
-                    }
-                    if let Ok(w3) = wv.cast::<ICoreWebView2_3>() {
-                        let h = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
-                        let _ = w3.TrySuspend(&h);
-                    }
+                if let Ok(w3) = wv.cast::<ICoreWebView2_3>() {
+                    let _ = w3.Resume();
                 }
+                if let Ok(w19) = wv.cast::<ICoreWebView2_19>() {
+                    let _ = w19
+                        .SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+                }
+                let _ = ctrl.SetIsVisible(true);
+            }
+        }
+    }
+
+    /// Hide a background tab and put it to sleep, unless that would cut off a
+    /// load, music, or a popup that talks to it.
+    fn suspend_tab(&self, idx: usize) {
+        let tab = &self.tabs[idx];
+        let (Some(ctrl), Some(wv)) = (&tab.controller, &tab.webview) else {
+            return;
+        };
+        unsafe {
+            let _ = ctrl.SetIsVisible(false);
+            let mut playing = BOOL(0);
+            if let Ok(w8) = wv.cast::<ICoreWebView2_8>() {
+                let _ = w8.IsDocumentPlayingAudio(&mut playing);
+            }
+            let has_popup = self.tabs.iter().any(|t| t.opener == Some(tab.id));
+            if tab.loading || tab.wants.is_some() || playing.as_bool() || has_popup {
+                return;
+            }
+            if let Ok(w19) = wv.cast::<ICoreWebView2_19>() {
+                let _ = w19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+            }
+            if let Ok(w3) = wv.cast::<ICoreWebView2_3>() {
+                let h = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
+                let _ = w3.TrySuspend(&h);
             }
         }
     }
@@ -1238,7 +1588,7 @@ impl App {
             return;
         };
         let tab = self.tabs.remove(idx);
-        if !tab.url.is_empty() {
+        if !tab.url.is_empty() && !tab.incognito {
             self.session.push_closed(&tab.url);
         }
         if let Some(c) = &tab.controller {
@@ -1250,8 +1600,9 @@ impl App {
             self.active = 0;
             self.new_tab(None, true);
         } else {
-            if self.active >= self.tabs.len() {
-                self.active = self.tabs.len() - 1;
+            // Tabs after the closed one moved down by one.
+            if idx < self.active || self.active >= self.tabs.len() {
+                self.active -= 1;
             }
             let id = self.tabs[self.active].id;
             self.activate(id);
@@ -1291,8 +1642,10 @@ impl App {
         let Some(host) = rc_core::features::host_of(&t.url) else {
             return;
         };
-        if let Some(z) = self.zooms.get(&host).copied() {
-            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+        // Without a remembered zoom the previous site's must not carry over.
+        let z = self.zooms.get(&host).copied().unwrap_or(self.prefs.zoom);
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            if t.zoom != z {
                 t.zoom = z;
                 if let Some(c) = &t.controller {
                     unsafe {
@@ -1309,8 +1662,10 @@ impl App {
         let _ = self.prefs.save();
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.zoom = z;
-            rc_core::filter::remember_zoom(&mut self.zooms, &t.url, z);
-            let _ = rc_core::filter::save_zooms(&self.zooms);
+            if !t.incognito {
+                rc_core::filter::remember_zoom(&mut self.zooms, &t.url, z);
+                let _ = rc_core::filter::save_zooms(&self.zooms);
+            }
             if let Some(c) = &t.controller {
                 unsafe {
                     let _ = c.SetZoomFactor(z);
@@ -1322,12 +1677,14 @@ impl App {
 
     // -------------------------------------------------------------------- find
 
-    fn find(&mut self, text: String, advance: bool) {
+    /// `back`: `None` starts a new search, otherwise step to the next or
+    /// previous match.
+    fn find(&mut self, text: String, back: Option<bool>) {
         let Some(wv) = self.tabs.get(self.active).and_then(|t| t.webview.clone()) else {
             return;
         };
         self.find_last = text.clone();
-        let js = build_find_js(&text, self.prefs.find_case, advance);
+        let js = build_find_js(&text, self.prefs.find_case, back);
         unsafe {
             let h = ExecuteScriptCompletedHandler::create(Box::new(move |hr, result: String| {
                 if hr.is_ok() {
@@ -1357,7 +1714,9 @@ impl App {
         if let Some(wv) = self.tabs.get(self.active).and_then(|t| t.webview.clone()) {
             unsafe {
                 let _ = wv.ExecuteScript(
-                    &HSTRING::from("try{CSS.highlights.delete('rc-find')}catch(e){}"),
+                    &HSTRING::from(
+                        "try{CSS.highlights.delete('rc-find');delete window.__rcFind}catch(e){}",
+                    ),
                     &ExecuteScriptCompletedHandler::create(Box::new(|_h, _r: String| Ok(()))),
                 );
             }
@@ -1409,7 +1768,14 @@ impl App {
                 .unwrap_or_default();
         }
         let name = downloads::suggested_name(&args, &uri);
-        let dest = downloads::unique_path(&downloads::downloads_dir(), &name);
+        // A running download may not have created its file yet.
+        let running: Vec<&str> = self
+            .downloads
+            .iter()
+            .filter(|d| d.state == "progressing")
+            .map(|d| d.path.as_str())
+            .collect();
+        let dest = downloads::unique_path(&downloads::downloads_dir(), &name, &running);
         let dest_str = dest.to_string_lossy().to_string();
 
         unsafe {
@@ -1482,28 +1848,52 @@ impl App {
         total: i64,
         state: Option<COREWEBVIEW2_DOWNLOAD_STATE>,
     ) {
-        if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
-            if got >= 0 {
-                d.received = got;
-            }
-            if total >= 0 {
-                d.total = total;
-            }
-            if let Some(s) = state {
-                d.state = downloads::map_state(s).to_string();
+        let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) else {
+            return;
+        };
+        let percent = |d: &downloads::Item| d.received * 100 / d.total.max(1);
+        let before = percent(d);
+        if got >= 0 {
+            d.received = got;
+        }
+        if total >= 0 {
+            d.total = total;
+        }
+        let mut changed = percent(d) != before;
+        if let Some(s) = state {
+            d.state = downloads::map_state(s).to_string();
+            changed = true;
+            if d.state != "progressing" {
+                self.dl_ops.retain(|(i, _)| *i != id);
             }
         }
-        self.push_state();
+        // Progress arrives many times a second; the UI shows whole percents.
+        if changed {
+            self.push_state();
+        }
     }
 
     // ------------------------------------------------------------------ theme
 
     fn apply_pref_side_effects(&mut self, key: &str) {
         match key {
-            "theme" | "force_dark" | "antifp" | "block_ads" | "block_trackers" => {
-                if key == "theme" {
-                    self.apply_frame_theme();
+            "theme" => {
+                self.apply_frame_theme();
+                // Pages follow through `prefers-color-scheme`. Reloading them
+                // would throw away half-filled forms.
+                for idx in 0..self.tabs.len() {
+                    if let Some(wv) = &self.tabs[idx].webview {
+                        privacy::configure(wv, &self.prefs, false);
+                    }
+                    if self.tabs[idx].is_new_tab && self.tabs[idx].title == "New Tab" {
+                        self.show_new_tab(idx);
+                    }
                 }
+                if let Some(ch) = &self.chrome {
+                    privacy::configure(&ch.webview, &self.prefs, true);
+                }
+            }
+            "force_dark" | "antifp" | "strict" | "block_ads" | "block_trackers" => {
                 for idx in 0..self.tabs.len() {
                     if key == "antifp" {
                         let ua = if self.prefs.antifp {
@@ -1515,6 +1905,11 @@ impl App {
                             privacy::set_user_agent(&wv, ua.as_deref());
                         }
                     }
+                    if matches!(key, "antifp" | "strict") {
+                        if let Some(wv) = &self.tabs[idx].webview {
+                            privacy::set_utc_clock(wv, self.prefs.antifp && self.prefs.strict);
+                        }
+                    }
                     self.reinstall_scripts(idx);
                     if let Some(wv) = self.tabs[idx].webview.clone() {
                         unsafe {
@@ -1522,8 +1917,12 @@ impl App {
                         }
                     }
                 }
-                if let Some(ch) = &self.chrome {
-                    privacy::configure(&ch.webview, &self.prefs, true);
+            }
+            "engine" => {
+                for idx in 0..self.tabs.len() {
+                    if self.tabs[idx].is_new_tab && self.tabs[idx].title == "New Tab" {
+                        self.show_new_tab(idx);
+                    }
                 }
             }
             "show_bookmarks" => {
@@ -1684,12 +2083,11 @@ impl App {
         let urls: Vec<String> = self
             .tabs
             .iter()
+            .filter(|t| !t.incognito)
             .map(|t| t.url.clone())
-            .filter(|u| !u.is_empty())
+            // Only what crash recovery will use; nothing else belongs on disk.
+            .filter(|u| self.prefs.restore_session && is_web_url(u))
             .collect();
-        if urls.is_empty() {
-            return;
-        }
         self.session.tabs = urls;
         self.session.active = self.active;
         self.session.dirty = true;
@@ -1804,11 +2202,7 @@ impl App {
             .map(|(i, r)| json!({ "index": i, "host": r.host, "kind": r.kind, "allow": r.allow }))
             .collect();
 
-        let engine_label = rc_core::SEARCH_ENGINES
-            .iter()
-            .find(|e| e.0 == self.prefs.engine)
-            .map(|e| e.1)
-            .unwrap_or("Google");
+        let engine_label = self.prefs.engine_label();
 
         json!({
             "tabs": tabs,
@@ -1834,7 +2228,7 @@ impl App {
                 "keep_session": self.prefs.keep_session,
                 "show_bookmarks": self.prefs.show_bookmarks,
                 "engine": self.prefs.engine,
-                "zoom": self.prefs.zoom,
+                "zoom": active.map_or(self.prefs.zoom, |t| t.zoom),
                 "block_ads": self.prefs.block_ads,
                 "block_trackers": self.prefs.block_trackers,
                 "tabs_in_titlebar": self.prefs.tabs_in_titlebar,
@@ -1893,11 +2287,14 @@ impl App {
             }
             "reopen" => self.reopen_closed(),
             "reopenat" => {
-                if let Some(i) = msg.index {
-                    if let Some(url) = self.session.closed.get(i).cloned() {
-                        self.session.closed.remove(i);
-                        self.new_tab(Some(url), true);
-                    }
+                // The UI lists the newest first.
+                let closed = &mut self.session.closed;
+                let at = msg
+                    .index
+                    .and_then(|i| closed.len().checked_sub(i.checked_add(1)?));
+                if let Some(at) = at {
+                    let url = closed.remove(at);
+                    self.new_tab(Some(url), true);
                 }
             }
             "clearsession" => {
@@ -1944,7 +2341,7 @@ impl App {
                 self.add_site_rule(&host, &kind, allow);
             }
             "removerule" => {
-                if let Some(i) = msg.index {
+                if let Some(i) = msg.index.filter(|i| *i < self.sites.len()) {
                     self.sites.remove(i);
                     let _ = features::save_sites(&self.sites);
                     self.push_state();
@@ -1961,12 +2358,8 @@ impl App {
             "forward" => self.with_active(|wv| unsafe {
                 let _ = wv.GoForward();
             }),
-            "reload" => self.with_active(|wv| unsafe {
-                let _ = wv.Reload();
-            }),
-            "stop" => self.with_active(|wv| unsafe {
-                let _ = wv.Stop();
-            }),
+            "reload" => self.reload_active(),
+            "stop" => self.stop_active(),
             "home" => {
                 let idx = self.active;
                 self.show_new_tab(idx);
@@ -1979,10 +2372,7 @@ impl App {
             "find" => {
                 self.find_open = true;
                 let text = msg.text.unwrap_or_default();
-                let advance = msg.back.unwrap_or(false);
-                if !text.is_empty() {
-                    self.find(text, advance);
-                }
+                self.find(text, msg.back);
                 self.push_state();
             }
             "findclose" => self.close_find(),
@@ -2035,7 +2425,7 @@ impl App {
             }
             "page" => {
                 let which = msg.which.unwrap_or_default();
-                self.open_internal_page(&which);
+                self.show_internal_page(self.active, &which);
             }
             "reloaduserscripts" => {
                 for idx in 0..self.tabs.len() {
@@ -2048,7 +2438,9 @@ impl App {
                 }
                 self.push_state();
             }
-            "newidentity" => self.new_identity(),
+            "newidentity" => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_NEW_IDENTITY, WPARAM(0), LPARAM(0));
+            },
             "focusurl" => {
                 if let Some(ch) = &self.chrome {
                     unsafe {
@@ -2058,12 +2450,9 @@ impl App {
                     }
                 }
             }
-            "quit" => {
-                self.closing = true;
-                unsafe {
-                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
-            }
+            "quit" => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
             _ => {}
         }
     }
@@ -2075,43 +2464,63 @@ impl App {
         self.push_state();
     }
 
-    fn new_identity(&mut self) {
+    /// Close everything that belongs to the current identity and return the
+    /// storage that still has to be wiped.
+    fn end_identity(&mut self) -> Vec<ICoreWebView2Profile2> {
         // A new identity means a new canvas key as well as fresh storage.
         self.seed.rotate();
-        // Close every tab, drop the closed-tab list, clear data, start fresh.
-        let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
-        for id in ids {
-            self.close_tab(id);
-        }
-        self.session.closed.clear();
-        self.bookmarks = store::load_bookmarks();
-        self.downloads.clear();
-        self.find_open = false;
-        self.clear_browsing_data();
-        self.new_tab(None, true);
-        self.push_state();
-    }
-
-    fn clear_browsing_data(&self) {
-        let Some(wv) = self.tabs.first().and_then(|t| t.webview.clone()) else {
-            return;
-        };
-        unsafe {
-            if let Ok(w13) = wv.cast::<ICoreWebView2_13>() {
-                if let Ok(p) = w13.Profile() {
-                    if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
-                        let (tx, rx) = std::sync::mpsc::channel::<()>();
-                        let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |_hr| {
-                            let _ = tx.send(());
-                            Ok(())
-                        }));
-                        if p2.ClearBrowsingDataAll(&h).is_ok() {
-                            pump_until(rx, Duration::from_secs(2));
-                        }
-                    }
+        // Take the profiles while the webviews still exist, then close every
+        // tab before clearing so no page can write data back afterwards. The
+        // tabs are not closed through `close_tab`: that opens a replacement
+        // and records them as recently closed.
+        let profiles = self.profiles();
+        for tab in self.tabs.drain(..) {
+            if let Some(c) = tab.controller {
+                unsafe {
+                    let _ = c.Close();
                 }
             }
         }
+        self.active = 0;
+        self.session.closed.clear();
+        self.session.tabs.clear();
+        let _ = self.session.save();
+        self.bookmarks = store::load_bookmarks();
+        self.downloads.clear();
+        self.dl_ops.clear();
+        self.find_open = false;
+        self.push_state();
+        profiles
+    }
+
+    /// The storage profiles reachable from the live webviews (the UI's and
+    /// every tab's): at most one persistent and one InPrivate.
+    fn profiles(&self) -> Vec<ICoreWebView2Profile2> {
+        let mut seen: Vec<bool> = Vec::new();
+        let mut out = Vec::new();
+        let webviews = self
+            .chrome
+            .iter()
+            .map(|c| &c.webview)
+            .chain(self.tabs.iter().filter_map(|t| t.webview.as_ref()));
+        for wv in webviews {
+            let Ok(w13) = wv.cast::<ICoreWebView2_13>() else {
+                continue;
+            };
+            let Ok(profile) = (unsafe { w13.Profile() }) else {
+                continue;
+            };
+            let mut in_private = BOOL(0);
+            let _ = unsafe { profile.IsInPrivateModeEnabled(&mut in_private) };
+            if seen.contains(&in_private.as_bool()) {
+                continue;
+            }
+            if let Ok(p2) = profile.cast::<ICoreWebView2Profile2>() {
+                seen.push(in_private.as_bool());
+                out.push(p2);
+            }
+        }
+        out
     }
 
     // ---------------------------------------------------------------- keyboard
@@ -2170,18 +2579,16 @@ impl App {
                     return true;
                 }
                 0x4C => {
-                    self.focus_omnibox();
+                    self.focus_ui("omnibox");
                     return true;
                 }
                 0x52 => {
-                    self.with_active(|wv| unsafe {
-                        let _ = wv.Reload();
-                    });
+                    self.reload_active();
                     return true;
                 }
                 0x46 => {
                     self.find_open = true;
-                    self.push_state();
+                    self.focus_ui("findinput");
                     return true;
                 }
                 0x44 => {
@@ -2212,9 +2619,7 @@ impl App {
         if !ctrl && !alt {
             match vk {
                 F5 => {
-                    self.with_active(|wv| unsafe {
-                        let _ = wv.Reload();
-                    });
+                    self.reload_active();
                     return true;
                 }
                 ESC => {
@@ -2242,7 +2647,8 @@ impl App {
         false
     }
 
-    fn focus_omnibox(&mut self) {
+    /// Move the keyboard focus from the page to a field of the browser UI.
+    fn focus_ui(&mut self, field: &str) {
         self.push_state();
         if let Some(ch) = &self.chrome {
             unsafe {
@@ -2250,9 +2656,9 @@ impl App {
                     .controller
                     .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
                 let _ = ch.webview.ExecuteScript(
-                    &HSTRING::from(
-                        "(()=>{const e=document.getElementById('omnibox');if(e){e.focus();e.select();}})()",
-                    ),
+                    &HSTRING::from(format!(
+                        "(()=>{{const e=document.getElementById('{field}');if(e){{e.focus();e.select();}}}})()"
+                    )),
                     &ExecuteScriptCompletedHandler::create(Box::new(|_h, _r: String| Ok(()))),
                 );
             }
@@ -2350,10 +2756,8 @@ impl App {
         titlebar::layout(self.hwnd);
     }
 
-    pub fn on_dpi_changed(&mut self, lp: LPARAM) {
-        // lParam points at a RECT suggested by Windows; adopt it.
-        if lp.0 != 0 {
-            let r = unsafe { *(lp.0 as *const RECT) };
+    fn on_dpi_changed(&mut self, suggested: Option<RECT>) {
+        if let Some(r) = suggested {
             unsafe {
                 let _ = SetWindowPos(
                     self.hwnd,
@@ -2384,10 +2788,42 @@ impl App {
     }
 }
 
+/// Run `f` now and return its result; `None` while the app is busy.
 fn with_app_value<T, F: FnOnce(&mut App) -> T>(f: F) -> Option<T> {
-    let mut out = None;
-    with_app(|a| out = Some(f(a)));
+    let app = APP.with(|c| c.borrow().clone())?;
+    let out = app.try_borrow_mut().ok().map(|mut a| f(&mut a));
+    run_pending(&app);
     out
+}
+
+/// Prefix of the addresses of our own pages.
+const INTERNAL: &str = "about:rustchrome-";
+
+/// What the engine reports for a page rendered with `NavigateToString`, and for
+/// an empty webview.
+fn is_own_address(url: &str) -> bool {
+    url.is_empty()
+        || url == "about:blank"
+        || url
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
+/// Addresses worth restoring in a later run.
+fn is_web_url(url: &str) -> bool {
+    ["http://", "https://", "file://"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
+}
+
+fn failure_kind(
+    args: Option<ICoreWebView2ProcessFailedEventArgs>,
+) -> COREWEBVIEW2_PROCESS_FAILED_KIND {
+    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
+    if let Some(args) = args {
+        let _ = unsafe { args.ProcessFailedKind(&mut kind) };
+    }
+    kind
 }
 
 /// Permission kinds as stable names, used by the per-site rules.
@@ -2408,59 +2844,72 @@ fn permission_name(kind: COREWEBVIEW2_PERMISSION_KIND) -> &'static str {
     }
 }
 
-fn with_app_handled<F: FnOnce(&mut App) -> bool>(f: F) -> bool {
-    let mut out = false;
-    with_app(|a| out = f(a));
-    out
-}
-
-fn build_find_js(term: &str, case: bool, advance: bool) -> String {
+fn build_find_js(term: &str, case: bool, back: Option<bool>) -> String {
     let t = serde_json::to_string(term).unwrap_or_else(|_| "\"\"".into());
+    // The sheet is a constructed one because a page's security policy can forbid
+    // <style> elements. The result must be an object, not a JSON string:
+    // ExecuteScript serialises it once more.
     format!(
         r#"(() => {{
   try {{
-    const term = {t}, cs = {cs}, advance = {adv};
-    if (!term) {{ CSS.highlights.delete('rc-find'); return JSON.stringify({{count:0,index:0}}); }}
-    if (!document.getElementById('rc-find-style')) {{
-      const st = document.createElement('style');
-      st.id = 'rc-find-style';
-      st.textContent = '::highlight(rc-find){{background:#ffe066;color:#000}}';
-      (document.head || document.documentElement).appendChild(st);
+    const term = {t}, cs = {case}, step = {step};
+    if (!term) {{ CSS.highlights.delete('rc-find'); delete window.__rcFind; return {{count:0,index:0}}; }}
+    if (!window.__rcFindSheet) {{
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('::highlight(rc-find){{background:#ffe066;color:#000}}');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      window.__rcFindSheet = sheet;
     }}
-    if (window.__rcTerm !== term || window.__rcCase !== cs) {{
-      window.__rcTerm = term; window.__rcCase = cs; window.__rcIdx = 0;
+    let f = window.__rcFind;
+    if (!step || !f || f.term !== term || f.cs !== cs) {{
       const ranges = [];
       const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
       const needle = cs ? term : term.toLowerCase();
       let node;
-      while ((node = walker.nextNode())) {{
+      while (ranges.length < 3000 && (node = walker.nextNode())) {{
+        if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.parentNode && node.parentNode.nodeName)) continue;
         const text = node.nodeValue || '';
         const hay = cs ? text : text.toLowerCase();
+        // A few letters change length in lower case, which shifts the offsets.
+        if (hay.length !== text.length) continue;
         let from = 0, i;
-        while ((i = hay.indexOf(needle, from)) !== -1) {{
+        while (ranges.length < 3000 && (i = hay.indexOf(needle, from)) !== -1) {{
           const r = document.createRange();
           r.setStart(node, i); r.setEnd(node, i + needle.length);
-          ranges.push(r); from = i + Math.max(1, needle.length);
-          if (ranges.length >= 3000) break;
+          ranges.push(r); from = i + needle.length;
         }}
-        if (ranges.length >= 3000) break;
       }}
-      window.__rcRanges = ranges;
+      f = window.__rcFind = {{ term, cs, ranges, at: 0 }};
       CSS.highlights.set('rc-find', new Highlight(...ranges));
+    }} else if (f.ranges.length) {{
+      f.at = (f.at + step + f.ranges.length) % f.ranges.length;
     }}
-    const ranges = window.__rcRanges || [];
-    if (advance && ranges.length) window.__rcIdx = (window.__rcIdx + 1) % ranges.length;
-    const r = ranges[window.__rcIdx];
-    if (r && r.startContainer && r.startContainer.parentElement) {{
-      r.startContainer.parentElement.scrollIntoView({{block:'center', behavior:'instant'}});
-    }}
-    return JSON.stringify({{count: ranges.length, index: ranges.length ? window.__rcIdx + 1 : 0}});
-  }} catch (e) {{ return JSON.stringify({{count:0,index:0,error:String(e)}}); }}
+    const r = f.ranges[f.at];
+    const el = r && r.startContainer.parentElement;
+    if (el) el.scrollIntoView({{block:'center', behavior:'instant'}});
+    return {{count: f.ranges.length, index: f.ranges.length ? f.at + 1 : 0}};
+  }} catch (e) {{ return {{count:0,index:0,error:String(e)}}; }}
 }})()"#,
-        t = t,
-        cs = if case { "true" } else { "false" },
-        adv = if advance { "true" } else { "false" },
+        step = match back {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => -1,
+        },
     )
+}
+
+/// Wipe the browsing data of each profile, waiting at most `timeout` for each.
+fn clear_profiles(profiles: &[ICoreWebView2Profile2], timeout: Duration) {
+    for profile in profiles {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |_hr| {
+            let _ = tx.send(());
+            Ok(())
+        }));
+        if unsafe { profile.ClearBrowsingDataAll(&h) }.is_ok() {
+            pump_until(rx, timeout);
+        }
+    }
 }
 
 /// Dispatch messages while waiting for an async completion, with a deadline so
@@ -2477,6 +2926,12 @@ fn pump_until(rx: std::sync::mpsc::Receiver<()>, timeout: Duration) {
         let mut msg = MSG::default();
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                // Meant for the main loop; swallowing it would leave the
+                // process running without a window.
+                if msg.message == WM_QUIT {
+                    PostQuitMessage(msg.wParam.0 as i32);
+                    return;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
                 if rx.try_recv().is_ok() {
@@ -2500,26 +2955,44 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             LRESULT(0)
         }
         WM_DPICHANGED => {
-            with_app(|a| a.on_dpi_changed(lp));
+            // lParam points at a RECT suggested by Windows. Copied here: it is
+            // only valid during this message.
+            let suggested = (lp.0 != 0).then(|| *(lp.0 as *const RECT));
+            with_app(move |a| a.on_dpi_changed(suggested));
             LRESULT(0)
         }
         WM_SETFOCUS => {
-            with_app(|a| a.focus_active_tab());
+            // Not deferred: late, it would take the focus back from the UI.
+            with_app_value(|a| a.focus_active_tab());
             LRESULT(0)
         }
         WM_CLOSE => {
-            let mut first = false;
-            with_app(|a| {
-                if !a.closing {
-                    a.closing = true;
-                    first = true;
+            match with_app_value(|a| std::mem::replace(&mut a.closing, true)) {
+                Some(false) => run_shutdown(hwnd),
+                // Asked again while shutting down: stop waiting.
+                Some(true) => {
+                    let _ = DestroyWindow(hwnd);
                 }
-            });
-            if first {
-                run_shutdown(hwnd);
-            } else {
-                let _ = DestroyWindow(hwnd);
+                // In the middle of something; close when it is done.
+                None => with_app(|a| {
+                    let _ = PostMessageW(Some(a.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }),
             }
+            LRESULT(0)
+        }
+        WM_NEW_IDENTITY => {
+            if let Some(profiles) = with_app_value(App::end_identity) {
+                clear_profiles(&profiles, Duration::from_secs(2));
+                with_app(|a| {
+                    if !a.closing {
+                        a.new_tab(None, true);
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_RECOVER_ENGINE => {
+            recover_engine();
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -2544,44 +3017,46 @@ impl App {
     }
 }
 
+/// The engine process is gone and took every webview with it: start another and
+/// reopen the tabs.
+fn recover_engine() {
+    if with_app_value(|a| a.note_crash() && !a.closing) != Some(true) {
+        return;
+    }
+    let env = webview::create_environment();
+    with_app(move |a| match env {
+        Ok(env) => a.rebuild(env),
+        Err(e) => a.fatal(&e),
+    });
+}
+
 /// Close controllers, clear browsing data (bounded), then destroy the window.
 fn run_shutdown(hwnd: HWND) {
-    let mut profile: Option<ICoreWebView2Profile> = None;
+    let mut profiles: Vec<ICoreWebView2Profile2> = Vec::new();
     let mut controllers: Vec<ICoreWebView2Controller> = Vec::new();
 
-    with_app(|a| {
+    with_app_value(|a| {
         for t in &a.tabs {
             if let Some(c) = &t.controller {
                 controllers.push(c.clone());
             }
         }
-        if let Some(wv) = a.tabs.first().and_then(|t| t.webview.clone()) {
-            if let Ok(w13) = wv.cast::<ICoreWebView2_13>() {
-                profile = unsafe { w13.Profile().ok() };
-            }
+        // A Standard Session keeps cookies and logins between launches.
+        if a.prefs.clear_on_exit() {
+            profiles = a.profiles();
         }
     });
 
-    if let Some(p) = profile {
-        if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
-            let (tx, rx) = std::sync::mpsc::channel::<()>();
-            unsafe {
-                let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |_hr| {
-                    let _ = tx.send(());
-                    Ok(())
-                }));
-                if p2.ClearBrowsingDataAll(&h).is_ok() {
-                    pump_until(rx, Duration::from_secs(3));
-                }
-            }
-        }
-    }
+    clear_profiles(&profiles, Duration::from_secs(3));
 
     // A clean exit: the session is no longer "dirty", so the next start does
     // not treat this as a crash.
-    with_app(|a| {
+    with_app_value(|a| {
         a.session.dirty = false;
         a.session.tabs.clear();
+        if a.prefs.clear_on_exit() {
+            a.session.closed.clear();
+        }
         let _ = a.session.save();
     });
 
@@ -2592,5 +3067,26 @@ fn run_shutdown(hwnd: HWND) {
     }
     unsafe {
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_pages_never_look_like_addresses() {
+        assert!(is_own_address("data:text/html;charset=utf-8;base64,PCFk"));
+        assert!(is_own_address("about:blank") && is_own_address(""));
+        assert!(!is_own_address("https://a.test/?u=data:x"));
+        assert!(is_web_url("https://a.test/"));
+        assert!(!is_web_url("data:text/html,x") && !is_web_url("about:blank"));
+    }
+
+    #[test]
+    fn find_script_steps_in_the_asked_direction() {
+        assert!(build_find_js("a", false, None).contains("step = 0"));
+        assert!(build_find_js("a", false, Some(false)).contains("step = 1"));
+        assert!(build_find_js("a", false, Some(true)).contains("step = -1"));
     }
 }

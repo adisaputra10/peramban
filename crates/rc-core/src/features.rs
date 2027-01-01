@@ -55,16 +55,20 @@ fn html_unescape(s: &str) -> String {
 pub fn parse_netscape_html(html: &str) -> Vec<Bookmark> {
     let mut out = Vec::new();
     let mut rest = html;
-    while let Some(pos) = rest.find("<A ") {
+    // ASCII lower-casing keeps every byte offset, so positions found here are
+    // valid in the original. Some exporters write `<a href=…>`.
+    let lower = html.to_ascii_lowercase();
+    let at = |rest: &str, needle: &str| lower[html.len() - rest.len()..].find(needle);
+    while let Some(pos) = at(rest, "<a ") {
         rest = &rest[pos + 3..];
         let Some(tag_end) = rest.find('>') else { break };
         let attrs = &rest[..tag_end];
         let body = &rest[tag_end + 1..];
-        let Some(close) = body.find("</A>") else {
+        let Some(close) = at(body, "</a>") else {
             break;
         };
 
-        let href = attr_value(attrs, "HREF").or_else(|| attr_value(attrs, "href"));
+        let href = attr_value(attrs, "href");
         let tags = attr_value(attrs, "TAGS").unwrap_or_default();
         let title = html_unescape(body[..close].trim());
         if let Some(url) = href {
@@ -343,17 +347,24 @@ pub fn normalize_engine_template(raw: &str) -> Option<String> {
     if t.is_empty() {
         return None;
     }
+    if !(t.starts_with("http://") || t.starts_with("https://")) {
+        return None;
+    }
     if t.contains("{q}") {
         return Some(t.to_string());
     }
-    // "https://example.com/search?q=" -> append the placeholder.
-    if t.starts_with("http://") || t.starts_with("https://") {
-        if t.ends_with('=') || t.ends_with('?') || t.ends_with('&') {
-            return Some(format!("{t}{{q}}"));
-        }
-        return Some(format!("{t}{{}}{{q}}"));
+    // "https://example.com/search?q=" -> append the placeholder, and a bare
+    // address gets the parameter name nearly every engine uses.
+    if t.ends_with(['=', '/']) {
+        return Some(format!("{t}{{q}}"));
     }
-    None
+    let joiner = match t.split_once('?') {
+        None => "?q=",
+        Some((_, "")) => "q=",
+        Some((_, query)) if query.ends_with('&') => "q=",
+        Some(_) => "&q=",
+    };
+    Some(format!("{t}{joiner}{{q}}"))
 }
 
 pub fn resolve_template(id: &str, custom: &[CustomEngine]) -> String {
@@ -381,10 +392,7 @@ pub fn sites_path() -> PathBuf {
 }
 
 pub fn load_sites() -> Vec<SiteRule> {
-    std::fs::read_to_string(sites_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<SiteRule>>(&s).ok())
-        .unwrap_or_default()
+    crate::store::load_json(&sites_path())
 }
 
 pub fn save_sites(rules: &[SiteRule]) -> std::io::Result<()> {
@@ -401,7 +409,11 @@ pub fn host_of(url: &str) -> Option<String> {
         .rsplit_once('@')
         .map(|(_, h)| h)
         .unwrap_or(authority);
-    let host = host_port.split(':').next().unwrap_or("");
+    // "[::1]:8080": the colons inside the brackets are not the port separator.
+    let host = match host_port.find(']') {
+        Some(end) if host_port.starts_with('[') => &host_port[..=end],
+        _ => host_port.split(':').next().unwrap_or(""),
+    };
     if host.is_empty() {
         None
     } else {
@@ -457,6 +469,13 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Hacker News");
         assert_eq!(items[0].url, "https://news.ycombinator.com/");
+    }
+
+    #[test]
+    fn parses_lowercase_tags() {
+        let items = parse_netscape_html(r#"<dt><a href="https://a.test/">A</a>"#);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url, "https://a.test/");
     }
 
     #[test]
@@ -553,6 +572,15 @@ mod tests {
             "https://s.test/search?q={q}"
         );
         assert!(normalize_engine_template("not a url").is_none());
+        assert!(normalize_engine_template("javascript:{q}").is_none());
+        assert_eq!(
+            normalize_engine_template("https://s.test/search").unwrap(),
+            "https://s.test/search?q={q}"
+        );
+        assert_eq!(
+            normalize_engine_template("https://s.test/search?lang=en").unwrap(),
+            "https://s.test/search?lang=en&q={q}"
+        );
     }
 
     #[test]
@@ -591,5 +619,6 @@ mod tests {
             Some("example.com".into())
         );
         assert_eq!(host_of("about:blank"), None);
+        assert_eq!(host_of("http://[::1]:80/a"), Some("[::1]".into()));
     }
 }

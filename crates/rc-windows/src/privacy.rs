@@ -12,8 +12,10 @@
 //! navigation, so a setting can never be applied to a page already loaded.
 use rc_core::privacy::FORCE_DARK_CSS;
 use rc_core::store::Prefs;
-use webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
+};
 use windows::core::{Interface, HSTRING};
 
 /// UA derived from the runtime that is actually installed, with the `Edg/`
@@ -96,6 +98,27 @@ pub fn set_user_agent(webview: &ICoreWebView2, ua: Option<&str>) {
                 }
             }
         }
+    }
+}
+
+/// Run the pages of a webview in UTC, or in the real time zone again. Done in
+/// the engine because a script cannot change a clock consistently: a `Date` that
+/// only claims to be UTC is hours off once a page parses it back. Strict mode
+/// only: YouTube stops playing after ~45 seconds for a viewer on UTC.
+pub fn set_utc_clock(webview: &ICoreWebView2, on: bool) {
+    let params = if on {
+        r#"{"timezoneId":"UTC"}"#
+    } else {
+        r#"{"timezoneId":""}"#
+    };
+    unsafe {
+        let h =
+            CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_hr, _r: String| Ok(())));
+        let _ = webview.CallDevToolsProtocolMethod(
+            &HSTRING::from("Emulation.setTimezoneOverride"),
+            &HSTRING::from(params),
+            &h,
+        );
     }
 }
 

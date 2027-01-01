@@ -1,4 +1,4 @@
-//! Platform-neutral core for RustChrome.
+//! Platform-neutral core for Peramban Web.
 //!
 //! Everything in here is GUI-free and dependency-light so that the GTK shell and
 //! the Win32/WebView2 shell can share the same behaviour: omnibox rules, the
@@ -61,8 +61,13 @@ pub fn encode_query(q: &str) -> String {
     out
 }
 
+/// Fill a `{q}` template with a query.
+pub fn search_with(template: &str, query: &str) -> String {
+    template.replace("{q}", &encode_query(query))
+}
+
 pub fn search_url(engine: &str, query: &str) -> String {
-    search_template(engine).replace("{q}", &encode_query(query))
+    search_with(search_template(engine), query)
 }
 
 /// Omnibox rules, matching the Linux shell:
@@ -72,6 +77,12 @@ pub fn search_url(engine: &str, query: &str) -> String {
 /// * something that looks like a host becomes `https://<host>`,
 /// * everything else becomes a search.
 pub fn normalize(input: &str, engine: &str) -> String {
+    normalize_with(input, search_template(engine))
+}
+
+/// [`normalize`] with the search template passed in, so user-defined engines
+/// work too.
+pub fn normalize_with(input: &str, template: &str) -> String {
     let t = input.trim();
     if t.is_empty() {
         return String::new();
@@ -83,26 +94,24 @@ pub fn normalize(input: &str, engine: &str) -> String {
         }
     }
     // Host first: "localhost:8080" and "example.com:8080" look like schemes.
-    let looks_like_host = !t.contains(' ')
+    // A colon in the host part must introduce a port, otherwise
+    // "mailto:bob@evil.test" would open evil.test.
+    let authority = t.split(['/', '?', '#']).next().unwrap_or("");
+    let port_ok = match authority.split_once(':') {
+        Some((_, port)) => !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()),
+        None => true,
+    };
+    let looks_like_host = !t.contains(char::is_whitespace)
         && !t.starts_with('-')
+        && port_ok
         && (t.contains('.') || lower == "localhost" || lower.starts_with("localhost:"));
     if looks_like_host {
         return format!("https://{}", t);
     }
-    // Anything else that still carries a scheme is searched for, not executed:
-    // this is what stops javascript:, ms-settings:, data: and friends.
-    if let Some(idx) = t.find(':') {
-        let (head, _) = t.split_at(idx);
-        let looks_like_scheme = !head.is_empty()
-            && !head.contains('/')
-            && head
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-        if looks_like_scheme {
-            return search_url(engine, t);
-        }
-    }
-    search_url(engine, t)
+    // Everything else, including anything that still carries a scheme, is
+    // searched for, not executed: this is what stops javascript:,
+    // ms-settings:, data: and friends.
+    search_with(template, t)
 }
 
 /// Scheme allow-list for everything a page or the shell can navigate to.
@@ -191,6 +200,21 @@ mod tests {
         let out = normalize("javascript:alert(1)", "ddg");
         assert!(out.starts_with("https://duckduckgo.com/?q="), "got {out}");
         assert!(!out.contains("javascript:alert"));
+    }
+
+    #[test]
+    fn mailto_does_not_open_the_mail_host() {
+        let out = normalize("mailto:bob@evil.test", "ddg");
+        assert!(out.starts_with("https://duckduckgo.com/?q="), "got {out}");
+        assert_eq!(normalize("a.test:81/x", "ddg"), "https://a.test:81/x");
+    }
+
+    #[test]
+    fn custom_templates_are_used() {
+        assert_eq!(
+            normalize_with("a b", "https://s.test/?q={q}"),
+            "https://s.test/?q=a%20b"
+        );
     }
 
     #[test]
