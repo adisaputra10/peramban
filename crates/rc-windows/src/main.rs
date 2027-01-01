@@ -66,7 +66,7 @@ fn run(smoke: bool, probe: Option<String>) -> Result<(), String> {
          Install the WebView2 Runtime (Evergreen Bootstrapper, ~2 MB, matches your\n\
          CPU architecture) from\n\
          https://developer.microsoft.com/microsoft-edge/webview2/\n\
-         or run: scripts\\setup-windows.ps1 -InstallWebView2\n\
+         or run the Peramban Web installer again.\n\
          Then start Peramban Web again."
             .to_string()
     })?;

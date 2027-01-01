@@ -27,29 +27,19 @@ November 2022 update, but it is **not** guaranteed on clean Windows 10, LTSC
 or Windows Server installs. Peramban Web checks for it at startup and shows an
 actionable message instead of crashing if it is missing.
 
-If it is missing, either run
-`powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1 -InstallWebView2`
-(which downloads Microsoft's ~2 MB Evergreen Bootstrapper, verifies its
-Authenticode signature, and installs the matching runtime silently without
-installing Edge), or download the Evergreen Bootstrapper from
-<https://developer.microsoft.com/microsoft-edge/webview2/> and run it, then
-start Peramban Web again.
+The installer adds it when it is missing. Otherwise get the Evergreen Bootstrapper
+from <https://developer.microsoft.com/microsoft-edge/webview2/>, run it, and start
+Peramban Web again.
 
 The Evergreen Runtime updates through Microsoft's Edge Updater component, not
 through the Edge browser itself. Peramban Web cannot pin its version; a Chromium
 update can change rendering and fingerprint behaviour without a Peramban Web
 release.
 
-## Install (portable)
+## Install
 
-1. Run `scripts\setup-windows.ps1` (or download `rustchrome-0.3.0-x86_64-windows.zip`
-   for x64 / `rustchrome-0.3.0-aarch64-windows.zip` for ARM64 from the 0.3.0
-   release assets). The setup script picks the zip for your CPU architecture.
-2. Verify the SHA-256 against the `.sha256` file next to the zip; the setup
-   script does this for you.
-3. Extract anywhere and run `rustchrome.exe`. No admin rights.
-   See [SETUP.md](SETUP.md) for the one-command install and Start Menu shortcut;
-   use `scripts\uninstall-windows.ps1` to remove both.
+Run `PerambanWeb-Setup.exe` from the latest release; see [SETUP.md](SETUP.md). The
+installer is built from `packaging/windows/setup.iss` with Inno Setup 6.
 
 ## Build from source
 

@@ -4,7 +4,7 @@
 
 **"WebView2 Runtime is missing"** — WebView2 is a shared Windows rendering
 component, not the Microsoft Edge browser; Edge does not need to be installed.
-Run `scripts\setup-windows.ps1 -InstallWebView2` or install Microsoft's
+Run the Peramban Web installer again or install Microsoft's
 Evergreen bootstrapper from
 <https://developer.microsoft.com/microsoft-edge/webview2/>. On Windows 11 and
 updated Windows 10 it ships by default.

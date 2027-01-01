@@ -1,0 +1,136 @@
+name: Release
+
+# Push a tag such as v0.3.1 to build, test-install and publish the packages.
+# A manual run does everything except publishing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux package (${{ matrix.runner }})
+    strategy:
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked
+      - name: Package
+        run: bash packaging/linux/build.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.runner }}
+          path: dist/*
+          if-no-files-found: error
+
+  linux-install:
+    name: Install on ${{ matrix.image }}
+    needs: linux
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:22.04", prep: "apt-get update && apt-get install -y curl xvfb dbus-x11 xauth" }
+          - { image: "ubuntu:24.04", prep: "apt-get update && apt-get install -y curl xvfb dbus-x11 xauth" }
+          - { image: "debian:12", prep: "apt-get update && apt-get install -y curl xvfb dbus-x11 xauth" }
+          - { image: "fedora:latest", prep: "dnf install -y curl tar xorg-x11-server-Xvfb dbus-x11 xauth" }
+          - { image: "archlinux:latest", prep: "pacman -Syu --noconfirm curl tar xorg-server-xvfb dbus xorg-xauth" }
+    steps:
+      - run: ${{ matrix.prep }}
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: pkg-ubuntu-22.04
+          path: dist
+      - name: Install, render a page, uninstall
+        shell: bash
+        run: |
+          set -euo pipefail
+          export HOME=/root
+          (cd dist && sha256sum peramban-web-* > SHA256SUMS)
+          PERAMBAN_BASE="file://$PWD/dist" bash scripts/setup-linux.sh
+          export PATH="$HOME/.local/bin:$PATH"
+          command -v peramban-web
+          WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1 RUSTCHROME_PROBE="$PWD/probe.json" \
+            timeout 120 xvfb-run -a dbus-run-session -- peramban-web || echo "exit $?"
+          head -c 300 probe.json; echo
+          [ "$(head -c 1 probe.json)" = "{" ]
+          bash scripts/setup-linux.sh --uninstall
+          hash -r
+          ! command -v peramban-web
+
+  windows:
+    name: Windows installer
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - run: cargo build --release --locked -p rustchrome-win --target x86_64-pc-windows-msvc
+      - run: cargo build --release --locked -p rustchrome-win --target aarch64-pc-windows-msvc
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$v" "/DX64Exe=$PWD\target\x86_64-pc-windows-msvc\release\rustchrome.exe" "/DArm64Exe=$PWD\target\aarch64-pc-windows-msvc\release\rustchrome.exe" packaging\windows\setup.iss
+          if ($LastExitCode -ne 0) { exit $LastExitCode }
+      - name: Install, render a page, uninstall
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\PerambanWeb-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/LOG=setup.log' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content setup.log; throw "setup exit $($p.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\Peramban Web"
+          $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Peramban Web.lnk"
+          if (-not (Test-Path $link)) { throw 'no Start menu shortcut' }
+          $env:RUSTCHROME_SMOKE_OUT = "$PWD\smoke.txt"
+          $p = Start-Process "$app\PerambanWeb.exe" -ArgumentList '--smoke-test' -PassThru -Wait
+          Get-Content smoke.txt
+          if ($p.ExitCode -ne 0 -or -not (Select-String -Path smoke.txt -Pattern '^OK')) { throw 'the installed browser did not render a page' }
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 5
+          if ((Test-Path "$app\PerambanWeb.exe") -or (Test-Path $link)) { throw 'uninstall left files behind' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-windows
+          path: dist/PerambanWeb-Setup.exe
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    if: github.ref_type == 'tag'
+    needs: [linux, linux-install, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "Peramban Web ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"

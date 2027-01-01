@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Peramban Web
+Comment=Small, private web browser
+Comment[id]=Peramban web yang ringan dan pribadi
+Exec=peramban-web
+Icon=peramban-web
+Terminal=false
+Categories=Network;WebBrowser;
+StartupWMClass=peramban-web

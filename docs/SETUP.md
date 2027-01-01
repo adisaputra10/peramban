@@ -1,55 +1,50 @@
-# Set up Peramban Web 0.3.0
+# Install Peramban Web
 
-On first launch the browser opens `about:rustchrome-setup`, a quick-start page
-that shows your current theme, search engine, session mode and privacy setting
-and points to the real controls. Reopen it from ⋮ → First-run setup.
+Downloads: <https://github.com/adisaputra10/peramban/releases/latest>
 
-The public landing page is https://adisaputra10.github.io/peramban/.
+## Windows 10 / 11 (x64 and ARM64)
 
-New here? Start at the [landing page](../site/index.html) or follow the short
-paths below. Builds are attached to the GitHub release tagged `v0.3.0`.
+Run [`PerambanWeb-Setup.exe`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe).
+One file covers both CPU types. It installs for the current user without
+administrator rights, adds a Start menu entry, and installs Microsoft's WebView2
+Runtime if Windows does not have it.
 
-## Linux (x86_64)
+The installer is not code-signed, so SmartScreen may warn about an unknown
+publisher: choose **More info → Run anyway**, after checking the SHA-256 against
+`SHA256SUMS` in the release if you like. `scripts/setup-windows.ps1` downloads,
+verifies and installs in one step.
+
+Remove it in Settings → Apps → Peramban Web.
+
+## Linux (x86_64 and ARM64)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/RustChrome/RustChrome/development/scripts/setup-linux.sh | bash
+curl -fsSL https://adisaputra10.github.io/peramban/install.sh | bash
 ```
 
-Or, from a checkout: `bash scripts/setup-linux.sh`. Requirements: GTK3 and
-WebKitGTK 4.1 (`gtk3`, `webkit2gtk-4.1`). The script verifies the published
-`.sha256` before installing to `~/.local/share/rustchrome/app-0.3.0`, links
-`~/.local/bin/rustchrome` and writes a desktop entry.
+On Debian 12+ and Ubuntu 22.04+ this installs a `.deb`. On Fedora, Arch, openSUSE
+and others it installs to `~/.local` and gets GTK 3 and WebKitGTK 4.1 from your
+package manager. It asks for your `sudo` password for system packages. Run the
+same command to update.
 
-Manual: download `rustchrome-0.3.0-x86_64-linux.tar.gz` and its `.sha256`, run
-`sha256sum -c`, extract, then `./rustchrome`.
+Remove it with:
 
-## Windows (x64 and ARM64)
-
-In PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/RustChrome/RustChrome/development/scripts/setup-windows.ps1 | iex
+```bash
+curl -fsSL https://adisaputra10.github.io/peramban/install.sh | bash -s -- --uninstall
 ```
 
-To also install the WebView2 Runtime automatically if it is missing:
+## Your data
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1 -InstallWebView2
-```
+Updating or removing the app keeps bookmarks and settings. They live in
+`%LOCALAPPDATA%\RustChrome` on Windows and `~/.local/share/rustchrome` on Linux.
 
-Or, from a checkout: `powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1`.
-The script picks `x86_64` or `aarch64` for your CPU, verifies the portable zip
-with SHA-256 and extracts it to `%LOCALAPPDATA%\RustChrome`; a Start Menu shortcut
-is created with a stable working directory. Remove both with
-[`scripts/uninstall-windows.ps1`](scripts/uninstall-windows.ps1). The Microsoft Edge
-WebView2 Runtime is required (built into Windows 11 and current Windows 10); it
-is a shared Windows component, not the Edge browser, and Edge does not need to be
-installed.
+On first launch the browser opens a quick-start page. Reopen it from ⋮ →
+First-run setup.
 
 ## From source
 
 ```bash
-cargo build --release          # Linux
+cargo build --release                     # Linux
 cargo build --release -p rustchrome-win   # Windows
 ```
 

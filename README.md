@@ -23,10 +23,7 @@
 ---
 
 > **About this repository.** Peramban Web is a fork of [RustChrome/RustChrome](https://github.com/RustChrome/RustChrome)
-> with extra stability fixes. There are no packaged downloads here yet: the release
-> links below go to the original project and do **not** contain these fixes, so
-> [build from source](docs/WINDOWS.md) to get them. Website: [adisaputra10.github.io/peramban](https://adisaputra10.github.io/peramban/) (Indonesian).
-> The program file (`rustchrome`) and the data folder (`RustChrome`) keep their original names.
+> with extra stability fixes. Website: [adisaputra10.github.io/peramban](https://adisaputra10.github.io/peramban/) (Indonesian).
 
 ---
 
@@ -98,33 +95,19 @@ statistics". The only connections made are the pages you ask for.
 New users can start at the [landing page](https://adisaputra10.github.io/peramban/)
 or the [setup guide](docs/SETUP.md). The browser also opens a first-run
 setup tab automatically; reopen it from ⋮ → First-run setup. Troubleshooting and known issues live in the
-**[wiki](https://github.com/RustChrome/RustChrome/wiki)**.
+**[wiki](docs/wiki/Home.md)**.
 
-**Windows 10/11 — portable (x64 and ARM64).** Download
-`rustchrome-0.3.0-x86_64-windows.zip` or `rustchrome-0.3.0-aarch64-windows.zip`
-from the [releases page](https://github.com/RustChrome/RustChrome/releases), or run
-[`scripts/setup-windows.ps1`](scripts/setup-windows.ps1) (add `-InstallWebView2`
-to install the runtime if needed; it verifies the SHA-256 and creates a Start Menu
-shortcut, picking the zip for your CPU architecture). Unzip anywhere and run
-`rustchrome.exe` — nothing is written to the registry. The **WebView2 Runtime** is
-required: it ships with Windows 11 and current Windows 10, and is a shared Windows
-component, *not* the Microsoft Edge browser (Edge does not need to be installed).
-The build links a static C runtime, so no Visual C++ redistributable is needed.
-Build steps and limitations: [`docs/WINDOWS.md`](docs/WINDOWS.md).
+**Windows 10/11 (x64 and ARM64).** Run
+[`PerambanWeb-Setup.exe`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe).
+No administrator rights needed. It is not code-signed, so SmartScreen may warn.
 
-**Linux (x86_64 or ARM64).** Grab `rustchrome-0.3.0-x86_64-linux.tar.gz` or
-`rustchrome-0.3.0-aarch64-linux.tar.gz` and its `.sha256` from the
-[releases page](https://github.com/RustChrome/RustChrome/releases), or run
-[`scripts/setup-linux.sh`](scripts/setup-linux.sh). Manual install:
+**Linux (x86_64 and ARM64).**
 
 ```bash
-sha256sum -c rustchrome-0.3.0-x86_64-linux.tar.gz.sha256
-tar xzf rustchrome-0.3.0-x86_64-linux.tar.gz
-cd rustchrome-0.3.0-x86_64-linux
-./rustchrome
+curl -fsSL https://adisaputra10.github.io/peramban/install.sh | bash
 ```
 
-Requires GTK3 and WebKitGTK 4.1 (`gtk3`, `webkit2gtk-4.1`).
+Updating, removing and where your data lives: [`docs/SETUP.md`](docs/SETUP.md).
 
 What the protections actually do, and claim-by-claim verification status:
 [`docs/PRIVACY.md`](docs/PRIVACY.md). Known bugs and what is untested:
