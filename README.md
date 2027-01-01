@@ -55,6 +55,8 @@ yours: pages render with the platform engine, everything else is written here in
 | **Search choices** | Built-in engines (DuckDuckGo, Google, Bing, Brave, Startpage, GronnFalk) plus custom engines. |
 | **Downloads** | Straight to `~/Downloads`, no dialog maze. |
 | **Userscripts** | Drop a `.js` in `~/.local/share/rustchrome/extensions` or install from a URL. |
+| **Chrome extensions** | Windows only: install from the Chrome Web Store, a folder or a `.crx`. Needs a Standard Session; no automatic updates. |
+| **VPN panel** | Windows only: a built-in OpenVPN client for `.ovpn` and Pritunl profiles. Needs no other program and no administrator rights; only the browser uses the VPN. |
 
 ---
 
@@ -98,7 +100,7 @@ setup tab automatically; reopen it from ⋮ → First-run setup. Troubleshooting
 **[wiki](docs/wiki/Home.md)**.
 
 **Windows 10/11 (x64 and ARM64).** Run
-[`PerambanWeb-Setup.exe`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe).
+[`PerambanWeb.msi`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi).
 No administrator rights needed. It is not code-signed, so SmartScreen may warn.
 
 **Linux (x86_64 and ARM64).**

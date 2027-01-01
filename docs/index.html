@@ -74,7 +74,7 @@
   <div>
     <h1>Sepuluh tab terbuka, RAM 65% lebih kecil dari Chrome</h1>
     <p>Peramban Web adalah peramban kecil berbasis Rust untuk Windows dan Linux. Pelacak diblokir sejak awal, iklan bisa ikut diblokir lewat satu setelan, dan tab yang tidak dipakai ditidurkan otomatis.</p>
-    <div class="btns"><a class="btn big" id="dl" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe">Unduh untuk Windows</a><a class="btn alt big" id="dl2" href="#linux">Unduh untuk Linux</a></div>
+    <div class="btns"><a class="btn big" id="dl" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi">Unduh untuk Windows</a><a class="btn alt big" id="dl2" href="#linux">Unduh untuk Linux</a></div>
     <p class="note" id="dlnote" style="margin-top:12px">Gratis, 2,9 MB, untuk Windows 10 dan 11. <a href="#pasang">Cara memasang</a></p>
   </div>
   <figure>
@@ -122,6 +122,8 @@
     <div><h3>Sesi pribadi</h3><p>Secara bawaan, cookie dan data situs dihapus saat peramban ditutup. Tidak ada berkas riwayat.</p></div>
     <div><h3>Tanpa telemetri</h3><p>Tidak ada analitik, akun, atau laporan otomatis ke server kami.</p></div>
     <div><h3>Tampilan yang akrab</h3><p>Tab, kolom alamat, bookmark, cari di halaman, pencarian tab, dan enam tema.</p></div>
+    <div><h3>Ekstensi Chrome (Windows)</h3><p>Pasang dari Chrome Web Store. Izin yang diminta ekstensi ditampilkan sebelum dipasang.</p></div>
+    <div><h3>Panel VPN (Windows)</h3><p>Sambungkan profil OpenVPN atau Pritunl (.ovpn) langsung dari peramban, tanpa memasang program lain. VPN hanya berlaku untuk Peramban Web.</p></div>
     <div><h3>Userscript</h3><p>Tambahkan berkas <code>.js</code> sendiri untuk mengubah halaman web.</p></div>
   </div>
 </div></section>
@@ -132,7 +134,8 @@
     <p>Peramban Web masih muda. Simpan peramban lama Anda untuk hal-hal di daftar ini.</p>
   </div>
   <ul>
-    <li>Ekstensi Chrome belum didukung, dan belum ada pengelola kata sandi.</li>
+    <li>Ekstensi Chrome hanya ada di Windows, tidak diperbarui otomatis, dan membuat cookie serta login tetap tersimpan setelah peramban ditutup.</li>
+    <li>Belum ada pengelola kata sandi bawaan.</li>
     <li>Tidak ada sinkronisasi akun Google.</li>
     <li>Halaman di tab yang tidur, misalnya obrolan web, bisa terlambat memberi notifikasi.</li>
     <li>Dalam uji otomatis, video YouTube kadang gagal mulai. Penyebabnya belum dipastikan.</li>
@@ -148,11 +151,11 @@
     <h3>Windows 10 dan 11</h3>
     <ol>
       <li>Klik tombol di bawah untuk mengunduh installer.</li>
-      <li>Buka berkas <b>PerambanWeb-Setup.exe</b> di folder Downloads.</li>
+      <li>Buka berkas <b>PerambanWeb.msi</b> di folder Downloads.</li>
       <li>Kalau muncul layar biru "Windows protected your PC", klik <b>More info</b>, lalu <b>Run anyway</b>. Ini muncul karena installer belum ditandatangani secara digital.</li>
-      <li>Setujui lisensi, klik <b>Next</b>, lalu <b>Install</b>. Peramban Web akan ada di Start menu.</li>
+      <li>Tunggu beberapa detik. Peramban Web terbuka sendiri dan ada di Start menu.</li>
     </ol>
-    <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe">Unduh untuk Windows</a></p>
+    <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi">Unduh untuk Windows</a></p>
   </div>
   <div id="linux">
     <h3>Ubuntu dan Debian</h3>
@@ -183,7 +186,7 @@
       note('Peramban Web hanya untuk komputer Windows dan Linux. Buka halaman ini di komputer Anda. ');
     } else if (/Linux/.test(ua)) {
       q('dl').textContent = 'Unduh untuk Linux (.deb)'; q('dl').href = 'https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-amd64.deb';
-      q('dl2').textContent = 'Unduh untuk Windows'; q('dl2').href = 'https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe';
+      q('dl2').textContent = 'Unduh untuk Windows'; q('dl2').href = 'https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi';
       note('Gratis, 0,5 MB, untuk Ubuntu 22.04+ dan Debian 12+. Fedora, Arch, atau ARM: ');
     }
   }

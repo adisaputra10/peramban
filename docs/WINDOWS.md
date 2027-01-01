@@ -38,8 +38,9 @@ release.
 
 ## Install
 
-Run `PerambanWeb-Setup.exe` from the latest release; see [SETUP.md](SETUP.md). The
-installer is built from `packaging/windows/setup.iss` with Inno Setup 6.
+Run `PerambanWeb.msi` from the latest release; see [SETUP.md](SETUP.md). It is built
+from `packaging/windows/peramban.wxs` with WiX 5. `PerambanWeb-Setup.exe`, built from
+`packaging/windows/setup.iss` with Inno Setup 6, also installs the WebView2 Runtime.
 
 ## Build from source
 

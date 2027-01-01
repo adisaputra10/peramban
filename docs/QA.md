@@ -160,7 +160,13 @@ Artifacts: `rustchrome-windows-arm64` (portable zip + SHA-256), `qa-windows-arm6
 
 * No GPU/hardware acceleration verification — untested, may be used or not
   depending on the engine.
-* No extensions beyond userscripts. No Web Store, no `chrome.*` APIs.
+* Chrome extensions: Windows only, Manifest V3 only, normal tabs in a Standard
+  Session only, no automatic updates. Linux has userscripts only.
+* VPN panel: Windows only, built-in OpenVPN client (`crates/rc-ovpn`). Checked
+  against OpenVPN 2.6 in a container: UDP and TCP, `tls-auth` and `tls-crypt`,
+  one-time codes, key renewal, loss of the server and a wrong server certificate.
+  `cargo run -p rc-ovpn --example connect -- profile.ovpn [code]` tries a profile
+  without the browser.
 * No password manager, no autofill, no sync, no accounts, no telemetry.
 * Ad and tracker blocking is partial on both engines, with no blocked-request
   count shown because neither exposes one. Windows uses WebView2

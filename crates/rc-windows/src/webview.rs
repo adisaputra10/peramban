@@ -64,16 +64,25 @@ pub fn user_data_dir() -> PathBuf {
     d
 }
 
-pub fn create_environment() -> Result<ICoreWebView2Environment, String> {
+/// `proxy` is the port of our own SOCKS5 proxy, see [`crate::vpn`].
+pub fn create_environment(proxy: Option<u16>) -> Result<ICoreWebView2Environment, String> {
     unsafe {
         let folder = HSTRING::from(user_data_dir().to_string_lossy().to_string());
         let options = CoreWebView2EnvironmentOptions::default();
         // Strip Edge-only chrome we do not implement and never show.
-        options.set_additional_browser_arguments(String::from(
+        // Keep msWindowsTaskManager: it tells the Windows Task Manager which app
+        // the processes belong to.
+        let mut args = String::from(
             "--disable-features=msEdgeSidebarV2,msEdgeShoppingAssistant,msFeedback,msEdgeCollections,UserAgentClientHint --accept-lang=en-US,en --dns-prefetch-disable --no-pings --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        ));
+        );
+        if let Some(port) = proxy {
+            args.push_str(&format!(" --proxy-server=socks5://127.0.0.1:{port}"));
+        }
+        options.set_additional_browser_arguments(args);
         // Tracking prevention is on by default in this crate; make it explicit.
         options.set_enable_tracking_prevention(true);
+        // Only makes the API available; nothing runs until the user adds one.
+        options.set_are_browser_extensions_enabled(true);
         let base: ICoreWebView2EnvironmentOptions = options.into();
 
         let (tx, rx) = std::sync::mpsc::channel();

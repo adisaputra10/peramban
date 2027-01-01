@@ -20,7 +20,7 @@ on:
 
 env:
   # Single source of truth for artifact names; keep in step with Cargo.toml.
-  VERSION: "0.3.1"
+  VERSION: "0.3.2"
 
 jobs:
   linux:
@@ -153,14 +153,14 @@ jobs:
 
       - name: Unit tests (shared core + Windows helpers)
         run: |
-          cargo test -p rc-core
+          cargo test -p rc-core -p rc-ovpn
           if ($LastExitCode -ne 0) { exit $LastExitCode }
           cargo test -p rustchrome-win
           if ($LastExitCode -ne 0) { exit $LastExitCode }
 
       - name: Clippy (informational)
         continue-on-error: true
-        run: cargo clippy -p rc-core -p rustchrome-win --all-targets
+        run: cargo clippy -p rc-core -p rc-ovpn -p rustchrome-win --all-targets
 
       - name: Release build
         run: cargo build --release -p rustchrome-win
@@ -264,14 +264,14 @@ jobs:
 
       - name: Unit tests (shared core + Windows helpers)
         run: |
-          cargo test -p rc-core
+          cargo test -p rc-core -p rc-ovpn
           if ($LastExitCode -ne 0) { exit $LastExitCode }
           cargo test -p rustchrome-win
           if ($LastExitCode -ne 0) { exit $LastExitCode }
 
       - name: Clippy (informational)
         continue-on-error: true
-        run: cargo clippy -p rc-core -p rustchrome-win --all-targets
+        run: cargo clippy -p rc-core -p rc-ovpn -p rustchrome-win --all-targets
 
       - name: Release build
         run: cargo build --release -p rustchrome-win

@@ -188,6 +188,9 @@
   .item .key { color: var(--btn-fg); font-size: 11px; }
   .sep { height: 1px; background: var(--sep); margin: 6px 0; }
 
+  #panel-vpn { top: 74px; right: 8px; width: 440px; max-width: calc(100vw - 16px); max-height: 72vh; overflow: auto; }
+  #vpn-btn { width: auto; padding: 0 8px; border-radius: 14px; font-size: 11px; font-weight: 700; color: #188038; }
+  #panel-ext { top: 74px; right: 8px; width: 460px; max-width: calc(100vw - 16px); max-height: 72vh; overflow: auto; }
   #panel-settings { top: 74px; right: 8px; width: 420px; max-height: 72vh; overflow: auto; }
   .panel-head {
     display: flex; align-items: center; justify-content: space-between;
@@ -251,8 +254,13 @@
       <input id="omnibox" placeholder="Search Google or type a URL" spellcheck="false" autocomplete="off" aria-label="Address and search bar">
     </div>
 
+    <button class="link hidden" id="ext-offer" style="white-space:nowrap;padding:0 8px">Add to Peramban Web</button>
     <button class="tb" id="star" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark">
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2.6l1.7 3.4 3.8.6-2.7 2.7.6 3.7L8 11.3l-3.4 1.7.6-3.7L2.5 6.6l3.8-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="tb hidden" id="vpn-btn" title="VPN is connected">VPN</button>
+    <button class="tb hidden" id="ext-btn" title="Extensions" aria-label="Extensions">
+      <svg width="16" height="16" viewBox="0 0 16 16"><path d="M6.2 3.9a1.6 1.6 0 1 1 3.2 0v.6h2.1a1 1 0 0 1 1 1v2h.3a1.6 1.6 0 1 1 0 3.2h-.3v2a1 1 0 0 1-1 1H4.3a1 1 0 0 1-1-1v-2.1h.5a1.5 1.5 0 0 0 0-3h-.5V5.5a1 1 0 0 1 1-1h1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
     </button>
     <button id="avatar" title="Peramban Web" aria-label="Profile">T</button>
     <button class="tb" id="menu-btn" title="Customise and control Peramban Web" aria-label="Menu">
@@ -291,7 +299,8 @@
   <button class="item" data-act="downloads-folder"><span>Downloads folder</span></button>
   <button class="item" data-act="page-setup"><span>First-run setup</span></button>
   <button class="item" data-act="page-bookmarks"><span>Bookmarks</span></button>
-  <button class="item" data-act="page-extensions"><span>Extensions</span></button>
+  <button class="item" data-act="extensions"><span>Extensions…</span></button>
+  <button class="item" data-act="vpn"><span>VPN…</span><span class="key" id="vpnlabel"></span></button>
   <button class="item" data-act="page-privacy"><span>Privacy</span></button>
   <button class="item" data-act="downloads"><span>Downloads</span><span class="key" id="dlcount"></span></button>
   <div class="sep"></div>
@@ -405,6 +414,46 @@
 
   <div class="sep"></div>
   <div class="row"><div><div class="label">Peramban Web</div><div class="hint" id="about">—</div></div></div>
+</div>
+
+<div id="panel-ext" class="panel hidden">
+  <div class="panel-head"><span>Extensions</span><button class="fb" data-close="panel-ext">✕</button></div>
+  <div id="ext-ask" class="hidden">
+    <div class="row"><div><div class="label" id="ext-ask-name"></div><div class="hint">This extension can:</div>
+      <ul id="ext-ask-perms" class="hint" style="margin:6px 0;padding-left:18px"></ul>
+      <div class="hint" id="ext-ask-session">Extensions need a Standard Session: cookies and logins will be kept after you close the browser, and open tabs load again now.</div></div></div>
+    <div class="row" style="justify-content:flex-end"><button class="link" id="ext-no">Cancel</button><button class="link" id="ext-yes" style="font-weight:700">Add extension</button></div>
+    <div class="sep"></div>
+  </div>
+  <div class="row hidden" id="ext-private">
+    <div><div class="label">Extensions are paused</div><div class="hint">They do not run in a Private Session. Switching keeps cookies and logins, and open tabs load again.</div></div>
+    <button class="link" data-act="extstandard">Use Standard</button>
+  </div>
+  <div id="ext-list"></div>
+  <div class="sep"></div>
+  <div class="row"><div><div class="label">Add an extension</div><div class="hint">Open it in the Chrome Web Store and press “Add to Peramban Web”, or paste its link or a folder path here</div></div>
+    <button class="link" id="ext-store">Open store</button></div>
+  <div class="row">
+    <input id="ext-src" placeholder="https://chromewebstore.google.com/detail/…" spellcheck="false"
+           style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+    <button class="link" id="ext-add">Add</button>
+  </div>
+  <div class="row"><div class="hint">Extensions do not update by themselves: add them again to update. They do not run in incognito tabs.</div></div>
+</div>
+
+<div id="panel-vpn" class="panel hidden">
+  <div class="panel-head"><span>VPN</span><button class="fb" data-close="panel-vpn">✕</button></div>
+  <div class="row hidden" id="vpn-error-row"><div class="label" id="vpn-error" style="color:#d93025;overflow-wrap:anywhere"></div></div>
+  <div id="vpn-list"></div>
+  <div class="sep"></div>
+  <div class="row"><div><div class="label">Add a profile</div><div class="hint">An .ovpn or .tar file from this computer</div></div>
+    <button class="link" id="vpn-choose" style="white-space:nowrap;font-weight:600">Choose file…</button></div>
+  <div class="row">
+    <textarea id="vpn-src" rows="1" placeholder="C:\Users\me\office.ovpn" aria-label="Profile file" spellcheck="false"
+           style="field-sizing:content;resize:none;overflow-wrap:anywhere;flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px"></textarea>
+    <button class="link" id="vpn-add">Add</button>
+  </div>
+  <div class="row"><div class="hint">Nothing else has to be installed. Only Peramban Web uses the VPN, not the other programs on this computer, and it ends when you close the browser.</div></div>
 </div>
 
 <div id="panel-closed" class="panel hidden">
@@ -608,6 +657,8 @@
       el.appendChild(row);
     });
 
+    renderExtensions(s);
+    renderVpn(s.vpn);
     if (s.notice && s.notice !== lastNotice) {
       lastNotice = s.notice;
       toast(s.notice);
@@ -643,6 +694,144 @@
     });
     const cur = box.children[tsSel];
     if (cur) cur.scrollIntoView({ block: "nearest" });
+  }
+
+  let vpnKey = "";
+  function renderVpn(v) {
+    const on = v.profiles.some((p) => p.phase === "on");
+    $("vpn-btn").classList.toggle("hidden", !on);
+    $("vpnlabel").textContent = on ? "on" : "";
+    const error = v.offer ? "Pritunl links do not work here. Download the profile on that page and choose the file below." : v.error;
+    $("vpn-error-row").classList.toggle("hidden", !error);
+    $("vpn-error").textContent = error || "";
+    if (v.chosen) { $("vpn-src").value = v.chosen; openPanel("panel-vpn"); $("vpn-add").focus(); }
+    if (v.show || (v.offer && $("panel-vpn").classList.contains("hidden"))) openVpn();
+    // Rebuilt only on a change, or a password being typed would be lost.
+    const key = JSON.stringify(v.profiles);
+    if (key === vpnKey && $("vpn-list").childElementCount) return;
+    vpnKey = key;
+    const box = $("vpn-list");
+    box.textContent = "";
+    if (!v.profiles.length) {
+      const e = document.createElement("div");
+      e.className = "empty";
+      e.textContent = "No profiles yet.";
+      box.appendChild(e);
+    }
+    for (const p of v.profiles) {
+      const row = document.createElement("div");
+      row.className = "row";
+      row.style.flexWrap = "wrap";
+      const who = document.createElement("div");
+      who.style.cssText = "flex:1 1 140px;min-width:0;overflow-wrap:anywhere";
+      const name = document.createElement("div");
+      name.className = "label";
+      name.textContent = p.name;
+      const st = document.createElement("div");
+      st.className = "hint";
+      st.textContent = p.phase === "on" ? "Connected · " + p.address : p.phase === "connecting" ? "Connecting…" : p.error || "Not connected";
+      if (p.error) st.style.color = "#d93025";
+      who.append(name, st);
+      row.appendChild(who);
+      const off = p.phase === "off";
+      const field = (type, hint, label) => {
+        const i = document.createElement("input");
+        i.type = type;
+        i.autocomplete = "off";
+        i.spellcheck = false;
+        i.placeholder = hint;
+        i.setAttribute("aria-label", label + p.name);
+        i.style.cssText = "width:120px;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px";
+        i.addEventListener("keydown", (e) => { if (e.key === "Enter") go.click(); });
+        row.appendChild(i);
+        return i;
+      };
+      const user = off && p.user ? field("text", "User name", "User name for ") : null;
+      const pw = off && p.password ? field("password", p.user ? "Password" : "PIN / OTP", "Password or one-time code for ") : null;
+      const go = document.createElement("button");
+      go.className = "link";
+      go.textContent = p.phase === "on" ? "Disconnect" : off ? "Connect" : "Cancel";
+      go.addEventListener("click", () => {
+        post(off ? { cmd: "vpnstart", text: p.id, label: user ? user.value : "", key: pw ? pw.value : "" } : { cmd: "vpnstop" });
+        if (pw) pw.value = "";
+      });
+      row.appendChild(go);
+      if (off) {
+        const rm = document.createElement("button");
+        rm.className = "link";
+        rm.textContent = "Remove";
+        rm.addEventListener("click", () => { if (confirm("Remove the VPN profile " + p.name + "?")) post({ cmd: "vpnremove", text: p.id }); });
+        row.appendChild(rm);
+      }
+      box.appendChild(row);
+    }
+  }
+  function openVpn() { openPanel("panel-vpn"); post({ cmd: "vpnshown" }); }
+
+  let lastPending = null;
+  function renderExtensions(s) {
+    const list = s.extensions || [], ask = s.ext_pending;
+    $("ext-btn").classList.toggle("hidden", !list.length);
+    const offer = $("ext-offer"), have = list.some((e) => e.id === s.ext_offer);
+    offer.classList.toggle("hidden", !s.ext_offer);
+    offer.textContent = s.ext_busy ? "Downloading…" : have ? "Update extension" : "Add to Peramban Web";
+    $("ext-add").textContent = s.ext_busy ? "Loading…" : "Add";
+    $("ext-private").classList.toggle("hidden", !list.length || s.prefs.keep_session);
+
+    $("ext-ask").classList.toggle("hidden", !ask);
+    if (ask) {
+      $("ext-ask-name").textContent = "Add " + ask.name + " " + ask.version + "?";
+      const ul = $("ext-ask-perms");
+      ul.textContent = "";
+      for (const p of ask.permissions.length ? ask.permissions : ["Run without special permissions"]) {
+        const li = document.createElement("li");
+        li.textContent = p;
+        ul.appendChild(li);
+      }
+      $("ext-ask-session").classList.toggle("hidden", s.prefs.keep_session);
+      if (lastPending !== ask.id) openPanel("panel-ext");
+    }
+    lastPending = ask ? ask.id : null;
+
+    const box = $("ext-list");
+    box.textContent = "";
+    if (!list.length) {
+      const e = document.createElement("div");
+      e.className = "empty";
+      e.textContent = "No extensions yet.";
+      box.appendChild(e);
+    }
+    for (const x of list) {
+      const row = document.createElement("div");
+      row.className = "row";
+      const who = document.createElement("div");
+      who.style.cssText = "flex:1;min-width:0;overflow-wrap:anywhere";
+      const name = document.createElement("div");
+      name.className = "label";
+      name.textContent = x.name;
+      const ver = document.createElement("div");
+      ver.className = "hint";
+      ver.textContent = x.version;
+      who.append(name, ver);
+      row.appendChild(who);
+      const link = (text, fn) => {
+        const b = document.createElement("button");
+        b.className = "link";
+        b.textContent = text;
+        b.addEventListener("click", fn);
+        row.appendChild(b);
+      };
+      const open = (which) => () => { post({ cmd: "extopen", text: x.id, which }); closePanels(); };
+      if (x.enabled && x.popup) link("Open", open("popup"));
+      if (x.enabled && x.options) link("Options", open("options"));
+      link("Remove", () => { if (confirm("Remove " + x.name + "?")) post({ cmd: "extremove", text: x.id }); });
+      const sw = document.createElement("button");
+      sw.className = "toggle" + (x.enabled ? " on" : "");
+      sw.setAttribute("aria-label", "Turn " + x.name + (x.enabled ? " off" : " on"));
+      sw.addEventListener("click", () => post({ cmd: "exttoggle", text: x.id, allow: !x.enabled }));
+      row.appendChild(sw);
+      box.appendChild(row);
+    }
   }
 
   function renderDownloads(list) {
@@ -712,7 +901,7 @@
     // webview, which sits directly below the chrome. Rust clamps to the client
     // height. See #15.
     let panelOpen = false;
-    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "tabsearch"]) {
+    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "panel-ext", "panel-vpn", "tabsearch"]) {
       const p = $(id);
       if (p && !p.classList.contains("hidden")) { panelOpen = true; break; }
     }
@@ -722,7 +911,7 @@
   if (window.ResizeObserver) new ResizeObserver(reportHeight).observe($("chrome"));
 
   function closePanels() {
-    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "tabsearch"]) $(id).classList.add("hidden");
+    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "panel-ext", "panel-vpn", "tabsearch"]) $(id).classList.add("hidden");
     $("scrim").classList.remove("show");
     menuOpen = false;
     reportHeight();
@@ -745,6 +934,17 @@
   for (const b of document.querySelectorAll("[data-close]")) b.addEventListener("click", closePanels);
 
   $("newtab").addEventListener("click", () => post({ cmd: "newtab" }));
+  $("vpn-btn").addEventListener("click", openVpn);
+  $("vpn-add").addEventListener("click", () => { post({ cmd: "vpnadd", text: $("vpn-src").value }); $("vpn-src").value = ""; });
+  $("vpn-src").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("vpn-add").click(); } });
+  $("vpn-choose").addEventListener("click", () => post({ cmd: "vpnchoose" }));
+  $("ext-btn").addEventListener("click", () => openPanel("panel-ext"));
+  $("ext-offer").addEventListener("click", () => post({ cmd: "extinstall", text: state.ext_offer }));
+  $("ext-add").addEventListener("click", () => post({ cmd: "extinstall", text: $("ext-src").value }));
+  $("ext-src").addEventListener("keydown", (e) => { if (e.key === "Enter") $("ext-add").click(); });
+  $("ext-yes").addEventListener("click", () => { $("ext-src").value = ""; post({ cmd: "extconfirm" }); });
+  $("ext-no").addEventListener("click", () => post({ cmd: "extcancel" }));
+  $("ext-store").addEventListener("click", () => { post({ cmd: "navigate", text: "https://chromewebstore.google.com/" }); closePanels(); });
   $("back").addEventListener("click", () => post({ cmd: "back" }));
   $("forward").addEventListener("click", () => post({ cmd: "forward" }));
   $("reload").addEventListener("click", () => post({ cmd: state && state.loading ? "stop" : "reload" }));
@@ -778,7 +978,8 @@
     "downloads-folder": () => post({ cmd: "openfolder", which: "downloads" }),
     "page-setup": () => post({ cmd: "page", which: "setup" }),
     "page-bookmarks": () => post({ cmd: "page", which: "bookmarks" }),
-    "page-extensions": () => post({ cmd: "page", which: "extensions" }),
+    extensions: () => openPanel("panel-ext"),
+    vpn: () => openVpn(),
     "page-privacy": () => post({ cmd: "page", which: "privacy" }),
     downloads: () => openPanel("panel-downloads"),
     newidentity: () => { if (confirm("Clear cookies and site data and close every tab?")) post({ cmd: "newidentity" }); },
@@ -803,7 +1004,7 @@
       const fn = menuActions[act];
       if (fn) fn();
       // These open a panel of their own, which replaces the menu.
-      if (!["downloads", "settings", "closed", "tabsearch"].includes(act)) closePanels();
+      if (!["downloads", "settings", "closed", "extensions", "vpn", "tabsearch"].includes(act)) closePanels();
     });
   }
   for (const b of document.querySelectorAll("[data-pref]")) {

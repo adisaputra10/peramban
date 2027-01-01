@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Peramban Web MSI: per user, no administrator rights.
+  Build: wix build packaging\windows\peramban.wxs -arch x64 -d Version=0.3.2 -d Exe=<path> -o dist\PerambanWeb.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Peramban Web" Manufacturer="adisaputra10" Version="$(var.Version)" Scope="perUser"
+           UpgradeCode="7D839C55-521F-42C1-BA4B-F890C16E0656">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Peramban Web is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="app.ico" SourceFile="crates\rc-windows\assets\rustchrome.ico" />
+    <Property Id="ARPPRODUCTICON" Value="app.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/adisaputra10/peramban" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- PerambanWeb-Setup.exe uses the same folder: remove it first. It keeps the user's data. -->
+    <Property Id="OLDSETUP" Secure="yes">
+      <RegistrySearch Id="OldSetup" Root="HKCU" Type="raw" Name="InstallLocation"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B6B0C-6C0E-4C54-9C0B-7B5D0E6F8A21}_is1" />
+    </Property>
+    <CustomAction Id="RemoveOldSetup" Directory="TARGETDIR" Execute="immediate" Return="check"
+                  ExeCommand="&quot;[OLDSETUP]unins000.exe&quot; /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" />
+    <CustomAction Id="Launch" FileRef="PerambanWeb.exe" ExeCommand="" Execute="immediate" Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="RemoveOldSetup" Before="InstallInitialize" Condition="OLDSETUP AND NOT Installed AND NOT REMOVE" />
+      <!-- Only when somebody is watching, not in a silent install. -->
+      <Custom Action="Launch" After="InstallFinalize" Condition="NOT Installed AND NOT REMOVE AND UILevel &gt; 2" />
+    </InstallExecuteSequence>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Peramban Web">
+          <Component Id="App" Guid="01BE5D09-0DAF-4B54-B5B3-3F7E0F04F476">
+            <RegistryValue Root="HKCU" Key="Software\adisaputra10\Peramban Web" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+            <File Id="PerambanWeb.exe" Name="PerambanWeb.exe" Source="$(var.Exe)" />
+            <File Id="License" Name="LICENSE.txt" Source="LICENSE" />
+            <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+            <RemoveFolder Id="RemovePrograms" Directory="Programs" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="E8A3BB8C-C910-40F4-B07A-3DEFC7FD21B5">
+        <RegistryValue Root="HKCU" Key="Software\adisaputra10\Peramban Web" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="AppShortcut" Name="Peramban Web" Target="[INSTALLFOLDER]PerambanWeb.exe" WorkingDirectory="WindowsFolder" Icon="app.ico" />
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="WindowsFolder" />
+    <!-- Bookmarks and settings in %LOCALAPPDATA%\RustChrome are kept on uninstall. -->
+  </Package>
+</Wix>

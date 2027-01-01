@@ -136,6 +136,9 @@ pub fn is_allowed_navigation(url: &str) -> bool {
         || l.starts_with("file://")
         || l.starts_with("about:")
         || l.starts_with("blob:")
+        // Pages of an installed extension. Chromium itself stops websites from
+        // opening the ones that are not meant for them.
+        || l.starts_with("chrome-extension://")
 }
 
 /// Directory for RustChrome's own files (prefs, bookmarks, userscripts).

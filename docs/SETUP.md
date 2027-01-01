@@ -4,10 +4,12 @@ Downloads: <https://github.com/adisaputra10/peramban/releases/latest>
 
 ## Windows 10 / 11 (x64 and ARM64)
 
-Run [`PerambanWeb-Setup.exe`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe).
-One file covers both CPU types. It installs for the current user without
-administrator rights, adds a Start menu entry, and installs Microsoft's WebView2
-Runtime if Windows does not have it.
+Run [`PerambanWeb.msi`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi), or
+[`PerambanWeb-Setup.exe`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe) on a
+Windows 10 without the WebView2 Runtime.
+On ARM, use `PerambanWeb-arm64.msi`. Both install for the current user without
+administrator rights and add a Start menu entry; the MSI replaces an earlier
+`PerambanWeb-Setup.exe` install.
 
 The installer is not code-signed, so SmartScreen may warn about an unknown
 publisher: choose **More info → Run anyway**, after checking the SHA-256 against

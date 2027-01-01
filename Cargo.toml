@@ -3,12 +3,12 @@
 # stays the workspace root package, so `cargo build --release` here still
 # produces target/release/rustchrome exactly as before — the Linux release path
 # is unchanged.
-members = ["crates/rc-core", "crates/rc-windows"]
+members = ["crates/rc-core", "crates/rc-ovpn", "crates/rc-windows"]
 resolver = "2"
 
 [package]
 name = "rustchrome"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 license = "MIT"
 description = "A small, privacy-first browser: GTK3 + WebKitGTK on Linux, Win32 + WebView2 on Windows"

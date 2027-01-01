@@ -181,7 +181,7 @@ pub fn extensions_html(files: &[PathBuf], dir: &str) -> String {
         rows.push_str("<tr><td colspan=2 class=empty>No userscripts installed yet.</td></tr>");
     }
     format!(
-        r#"<!doctype html><html><head><meta charset='utf-8'><title>Extensions</title><style>
+        r#"<!doctype html><html><head><meta charset='utf-8'><title>Userscripts</title><style>
 body{{font-family:system-ui,sans-serif;margin:40px;max-width:820px;background:#fff;color:#202124}}
 h1{{font-weight:400;font-size:24px;margin:0 0 4px}}p.sub{{color:#5f6368;margin:0 0 24px;font-size:14px}}
 table{{border-collapse:collapse;width:100%;font-size:14px}}
@@ -189,8 +189,8 @@ td,th{{text-align:left;padding:10px 8px;border-bottom:1px solid #e8eaed}}
 .u{{color:#5f6368;font-family:monospace;font-size:12px}}
 .empty{{color:#80868b}}code{{background:#f1f3f4;padding:2px 5px;border-radius:4px}}
 .box{{border:1px solid #e8eaed;border-radius:10px;padding:16px 18px;margin-top:26px;font-size:14px;color:#3c4043}}
-</style></head><body><h1>Extensions</h1>
-<p class=sub>Peramban Web runs userscripts, not Chrome Web Store packages. Chrome extensions are not supported yet.</p>
+</style></head><body><h1>Userscripts</h1>
+<p class=sub>Small scripts of your own. For Chrome extensions, open the &#8942; menu &rarr; Extensions.</p>
 <table><tr><th>Script</th><th>Path</th></tr>{rows}</table>
 <div class=box><b>Add one:</b> drop a <code>.js</code> file into<br><code>{dir}</code>, then use Settings &rarr; Userscripts &rarr; Reload.</div></body></html>"#,
         dir = esc(dir),

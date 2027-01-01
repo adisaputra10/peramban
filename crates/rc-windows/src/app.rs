@@ -17,19 +17,25 @@ use rc_core::store::{self, Bookmark, Prefs};
 use serde_json::{json, Value};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, ClearBrowsingDataCompletedHandler,
+    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
+    BrowserExtensionRemoveCompletedHandler, ClearBrowsingDataCompletedHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
     HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::System::Threading::{
+    OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::{chrome, downloads, pages, privacy, titlebar, webview, window};
+use crate::extensions::{self, Extension};
+use crate::{chrome, downloads, pages, privacy, titlebar, vpn, webview, window};
 
 /// Process start, for the startup measurement.
 pub static STARTUP: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -48,6 +54,16 @@ thread_local! {
 /// handlers: it does not deliver events to a nested message loop there.
 const WM_NEW_IDENTITY: u32 = WM_APP + 1;
 const WM_RECOVER_ENGINE: u32 = WM_APP + 2;
+/// The VPN connection changed.
+pub const WM_VPN: u32 = WM_APP + 4;
+/// The file dialog is done and left its answer in [`VPN_FILE`].
+const WM_VPN_FILE: u32 = WM_APP + 5;
+static VPN_FILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The old web engine has ended after [`App::restart_engine`].
+const WM_RESTART_ENGINE: u32 = WM_APP + 6;
+/// The extension worker left its answer in [`PREPARED`].
+const WM_EXTENSION: u32 = WM_APP + 3;
+static PREPARED: std::sync::Mutex<Option<Result<Extension, String>>> = std::sync::Mutex::new(None);
 
 pub fn install(app: Rc<RefCell<App>>) {
     APP.with(|c| *c.borrow_mut() = Some(app));
@@ -186,12 +202,31 @@ pub struct App {
     /// Recent engine and UI crashes, so a crash loop ends in an error message.
     crashes: Vec<Instant>,
     recovering: bool,
+    extensions: Vec<Extension>,
+    /// Unpacked and waiting for the user to agree to its permissions.
+    ext_pending: Option<Extension>,
+    /// A package is being downloaded or unpacked.
+    ext_busy: bool,
+    /// This engine has been told about the installed extensions.
+    ext_synced: bool,
+    /// Just installed, but no normal tab has opened the profile yet.
+    ext_new: Option<String>,
+    vpn: vpn::Vpn,
+    vpn_choosing: bool,
+    /// Open the panel again after the engine was restarted for the VPN.
+    vpn_show: bool,
+    vpn_error: Option<String>,
+    /// A `pritunl://` link a page tried to open, offered in the VPN panel.
+    vpn_offer: Option<String>,
+    /// A file just picked, until the panel has been told.
+    vpn_chosen: Option<String>,
 }
 
 impl App {
     pub fn new(
         hwnd: HWND,
         env: ICoreWebView2Environment,
+        vpn: vpn::Vpn,
         smoke: bool,
         probe: Option<String>,
     ) -> Self {
@@ -243,6 +278,17 @@ impl App {
             titlebar_supported: true,
             crashes: Vec::new(),
             recovering: false,
+            extensions: extensions::installed(),
+            ext_pending: None,
+            ext_busy: false,
+            ext_synced: false,
+            ext_new: None,
+            vpn,
+            vpn_choosing: false,
+            vpn_show: false,
+            vpn_error: None,
+            vpn_offer: None,
+            vpn_chosen: None,
         }
     }
 
@@ -576,6 +622,7 @@ impl App {
                 self.tabs[idx].controller = Some(created.controller);
                 self.tabs[idx].webview = Some(created.webview.clone());
                 self.reinstall_scripts(idx);
+                self.sync_extensions();
 
                 // The engine loads the address itself in a window it was given.
                 if let Some(popup) = self.tabs[idx].popup.take() {
@@ -939,7 +986,7 @@ impl App {
         self.tabs[idx].wants = Some(format!("{INTERNAL}{which}"));
         self.tabs[idx].title = match which {
             "bookmarks" => "Bookmarks",
-            "extensions" => "Extensions",
+            "extensions" => "Userscripts",
             "setup" => "Set up Peramban Web",
             _ => "Privacy",
         }
@@ -1262,6 +1309,10 @@ impl App {
         ));
         // A cancelled navigation (mailto:, an app link) leaves the page alone.
         if !allowed {
+            if uri.starts_with("pritunl://") || uri.starts_with("pritunls://") {
+                self.vpn_offer = Some(uri);
+                self.push_state();
+            }
             return;
         }
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
@@ -1494,6 +1545,7 @@ impl App {
     fn rebuild(&mut self, env: ICoreWebView2Environment) {
         self.env = env;
         self.recovering = false;
+        self.ext_synced = false;
         self.chrome = None;
         if !self.create_chrome() {
             return;
@@ -1510,7 +1562,6 @@ impl App {
             let (id, in_private) = (t.id, t.in_private);
             self.create_tab_view(id, in_private);
         }
-        self.notice = Some("The browser engine was restarted".into());
     }
 
     /// Background tabs are hidden, lowered to WebView2's low-memory target and
@@ -2240,6 +2291,21 @@ impl App {
             "closed": closed,
             "tabsearch": { "open": self.tab_search_open, "query": self.tab_search_query, "hits": hits },
             "site_rules": site_rules,
+            "extensions": self.extensions.iter().map(|e| json!({
+                "id": e.id, "name": e.name, "version": e.version, "enabled": e.enabled,
+                "popup": e.popup.is_some(), "options": e.options.is_some(),
+            })).collect::<Vec<_>>(),
+            "ext_pending": self.ext_pending.as_ref().map(|e| json!({
+                "id": e.id, "name": e.name, "version": e.version, "permissions": e.permissions,
+            })),
+            "ext_busy": self.ext_busy,
+            "vpn": {
+                "profiles": self.vpn.snapshot(), "error": self.vpn_error,
+                "offer": self.vpn_offer, "show": self.vpn_show,
+                "chosen": self.vpn_chosen,
+            },
+            // The extension whose store page is open.
+            "ext_offer": active.and_then(|t| extensions::store_id(&t.url)),
             "custom_engines": custom,
             "notice": self.notice,
             "downloads_dir": downloads::downloads_dir().to_string_lossy(),
@@ -2438,6 +2504,47 @@ impl App {
                 }
                 self.push_state();
             }
+            "extinstall" => self.prepare_extension(&msg.text.unwrap_or_default()),
+            "extconfirm" => self.install_extension(),
+            "extcancel" => {
+                self.ext_pending = None;
+                extensions::discard_staged();
+                self.push_state();
+            }
+            "exttoggle" => {
+                let (id, on) = (msg.text.unwrap_or_default(), msg.allow.unwrap_or(false));
+                self.toggle_extension(&id, on);
+            }
+            "extremove" => self.remove_extension(&msg.text.unwrap_or_default()),
+            "extopen" => {
+                let options = msg.which.as_deref() == Some("options");
+                self.open_extension(&msg.text.unwrap_or_default(), options);
+            }
+            "vpnshown" => {
+                self.vpn_show = false;
+                self.vpn_offer = None;
+            }
+            "vpnchoose" => self.choose_vpn_file(),
+            "vpnadd" => self.add_vpn(&msg.text.unwrap_or_default()),
+            "vpnstart" => {
+                // Passed on once, never stored.
+                let password = msg.key.unwrap_or_default();
+                let user = msg.label.unwrap_or_default();
+                self.vpn_error = self
+                    .vpn
+                    .start(&msg.text.unwrap_or_default(), &user, &password)
+                    .err();
+                self.push_state();
+            }
+            "vpnstop" => self.vpn.stop(),
+            "vpnremove" => {
+                self.vpn_error = self.vpn.remove(&msg.text.unwrap_or_default()).err();
+                self.push_state();
+            }
+            "extstandard" => {
+                self.use_standard_session();
+                self.push_state();
+            }
             "newidentity" => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_NEW_IDENTITY, WPARAM(0), LPARAM(0));
             },
@@ -2454,6 +2561,331 @@ impl App {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
             _ => {}
+        }
+    }
+
+    // ----------------------------------------------------------------------- vpn
+
+    /// Ask for a profile file. The dialog blocks, so it gets its own thread.
+    fn choose_vpn_file(&mut self) {
+        if self.vpn_choosing {
+            return;
+        }
+        self.vpn_choosing = true;
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+            let path = vpn::choose_file(hwnd);
+            *VPN_FILE.lock().unwrap_or_else(|e| e.into_inner()) = path;
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_VPN_FILE, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    fn on_vpn_file(&mut self) {
+        self.vpn_choosing = false;
+        self.vpn_chosen = VPN_FILE.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.push_state();
+        // Told once: a later update must not undo what the user types.
+        self.vpn_chosen = None;
+    }
+
+    fn add_vpn(&mut self, path: &str) {
+        match self.vpn.add(path) {
+            Ok(restart) => {
+                self.vpn_error = None;
+                if restart {
+                    self.restart_engine();
+                }
+            }
+            Err(e) => self.vpn_error = Some(e),
+        }
+        self.push_state();
+    }
+
+    /// Start the web engine again with the VPN proxy, which it only accepts at
+    /// its start. All its windows must be closed before.
+    fn restart_engine(&mut self) {
+        let mut pid = 0u32;
+        if let Some(ch) = &self.chrome {
+            unsafe {
+                let _ = ch.webview.BrowserProcessId(&mut pid);
+            }
+        }
+        self.recovering = true;
+        self.vpn_show = true;
+        for t in &mut self.tabs {
+            t.webview = None;
+            t.scripts.clear();
+            t.popup = None;
+            if let Some(c) = t.controller.take() {
+                unsafe {
+                    let _ = c.Close();
+                }
+            }
+        }
+        if let Some(ch) = self.chrome.take() {
+            unsafe {
+                let _ = ch.controller.Close();
+            }
+        }
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || unsafe {
+            if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) {
+                if WaitForSingleObject(p, 8000) != WAIT_OBJECT_0 {
+                    let _ = TerminateProcess(p, 1);
+                    let _ = WaitForSingleObject(p, 2000);
+                }
+                let _ = CloseHandle(p);
+            }
+            let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+            let _ = PostMessageW(Some(hwnd), WM_RESTART_ENGINE, WPARAM(0), LPARAM(0));
+        });
+    }
+
+    // ---------------------------------------------------------------- extensions
+
+    /// Download or read a package on its own thread. The user is asked about
+    /// its permissions before anything is installed.
+    fn prepare_extension(&mut self, input: &str) {
+        if self.ext_busy {
+            return;
+        }
+        let Some(source) = extensions::parse_source(input) else {
+            self.notice = Some("Paste a Chrome Web Store link, or the path of a folder".into());
+            self.push_state();
+            return;
+        };
+        self.ext_busy = true;
+        self.ext_pending = None;
+        self.push_state();
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let r = extensions::prepare(&source);
+            *PREPARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+            let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_EXTENSION, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    fn on_extension_prepared(&mut self) {
+        let Some(r) = PREPARED.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
+        self.ext_busy = false;
+        match r {
+            Ok(e) => self.ext_pending = Some(e),
+            Err(e) => self.notice = Some(format!("Could not add the extension: {e}")),
+        }
+        self.push_state();
+    }
+
+    fn install_extension(&mut self) {
+        let Some(ext) = self.ext_pending.take() else {
+            return;
+        };
+        match extensions::commit_staged(&ext.id) {
+            Ok(dir) => {
+                self.extensions = extensions::installed();
+                self.use_standard_session();
+                // Without a tab in the normal profile the first one loads it.
+                if let Some(profile) = self.extension_profile() {
+                    self.load_extension(&profile, &ext.id, &dir, true, true);
+                } else {
+                    self.ext_synced = false;
+                    self.ext_new = Some(ext.id);
+                }
+            }
+            Err(e) => self.notice = Some(format!("Could not add the extension: {e}")),
+        }
+        self.push_state();
+    }
+
+    /// The engine blocks extensions in InPrivate tabs, so using one means a
+    /// Standard Session. The normal tabs move over and load their page again;
+    /// incognito tabs stay as they are.
+    fn use_standard_session(&mut self) {
+        if !self.prefs.keep_session {
+            self.prefs.keep_session = true;
+            let _ = self.prefs.save();
+        }
+        for idx in 0..self.tabs.len() {
+            let t = &mut self.tabs[idx];
+            if !t.in_private || t.incognito {
+                continue;
+            }
+            if let Some(c) = t.controller.take() {
+                unsafe {
+                    let _ = c.Close();
+                }
+            }
+            t.in_private = false;
+            t.webview = None;
+            t.scripts.clear();
+            t.popup = None;
+            t.opener = None;
+            t.loading = false;
+            t.retries = 0;
+            if t.wants.is_none() {
+                t.wants = Some(t.url.clone());
+            }
+            let id = t.id;
+            self.create_tab_view(id, false);
+        }
+    }
+
+    /// The profile extensions live in, once a normal tab has opened it.
+    fn extension_profile(&self) -> Option<ICoreWebView2Profile7> {
+        let wv = self
+            .tabs
+            .iter()
+            .filter(|t| !t.in_private)
+            .find_map(|t| t.webview.as_ref())?;
+        unsafe {
+            wv.cast::<ICoreWebView2_13>()
+                .ok()?
+                .Profile()
+                .ok()?
+                .cast()
+                .ok()
+        }
+    }
+
+    /// Once per engine: load what is installed here but unknown to the profile
+    /// and bring its on/off state in line.
+    fn sync_extensions(&mut self) {
+        if self.ext_synced || self.extensions.is_empty() {
+            return;
+        }
+        let Some(profile) = self.extension_profile() else {
+            return;
+        };
+        self.ext_synced = true;
+        for_each_extension(&profile.clone(), move |known| {
+            with_app(move |a| {
+                for e in a.extensions.clone() {
+                    match known.iter().find(|(id, _)| *id == e.id) {
+                        Some((_, ext)) => enable_extension(ext, e.enabled),
+                        None => {
+                            let new = a.ext_new.as_ref() == Some(&e.id);
+                            a.load_extension(&profile, &e.id, &e.dir, e.enabled, new);
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn load_extension(
+        &mut self,
+        profile: &ICoreWebView2Profile7,
+        id: &str,
+        dir: &std::path::Path,
+        enabled: bool,
+        announce: bool,
+    ) {
+        let id = id.to_string();
+        let h = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |hr, ext| {
+            let error = match (&ext, hr) {
+                (Some(ext), _) => {
+                    if !enabled {
+                        enable_extension(ext, false);
+                    }
+                    None
+                }
+                (None, Err(e)) => Some(e.message()),
+                (None, Ok(())) => Some("unknown error".into()),
+            };
+            with_app(move |a| a.on_extension_loaded(&id, error, announce));
+            Ok(())
+        }));
+        let r = unsafe { profile.AddBrowserExtension(&HSTRING::from(dir.as_os_str()), &h) };
+        if let Err(e) = r {
+            self.notice = Some(format!("Could not load the extension: {}", e.message()));
+        }
+    }
+
+    fn on_extension_loaded(&mut self, id: &str, error: Option<String>, announce: bool) {
+        let name = self
+            .extensions
+            .iter()
+            .find(|e| e.id == id)
+            .map_or_else(|| id.to_string(), |e| e.name.clone());
+        if let Some(e) = error {
+            self.notice = Some(format!("{name} could not be loaded: {e}"));
+            if announce {
+                extensions::delete(id);
+                self.extensions = extensions::installed();
+            }
+        } else if announce {
+            self.notice = Some(format!("{name} added. Reload open pages to use it there."));
+            // The tabs were reopened for it a moment ago, possibly before it
+            // was ready.
+            if self.ext_new.take().is_some() {
+                if let Some(t) = self.tabs.get(self.active).filter(|t| is_web_url(&t.url)) {
+                    if let Some(wv) = &t.webview {
+                        unsafe {
+                            let _ = wv.Reload();
+                        }
+                    }
+                }
+            }
+        }
+        self.push_state();
+    }
+
+    fn toggle_extension(&mut self, id: &str, on: bool) {
+        let Some(e) = self.extensions.iter_mut().find(|e| e.id == id) else {
+            return;
+        };
+        e.enabled = on;
+        extensions::set_enabled(id, on);
+        self.find_extension(id, move |ext| enable_extension(&ext, on));
+        self.push_state();
+    }
+
+    fn remove_extension(&mut self, id: &str) {
+        if !self.extensions.iter().any(|e| e.id == id) {
+            return;
+        }
+        self.find_extension(id, |ext| {
+            let h = BrowserExtensionRemoveCompletedHandler::create(Box::new(|_hr| Ok(())));
+            unsafe {
+                let _ = ext.Remove(&h);
+            }
+        });
+        // Also covers a private session, where the engine cannot be asked: it
+        // drops an extension whose folder is gone.
+        extensions::delete(id);
+        self.extensions.retain(|e| e.id != id);
+        self.push_state();
+    }
+
+    fn find_extension(&self, id: &str, f: impl FnOnce(ICoreWebView2BrowserExtension) + 'static) {
+        let Some(profile) = self.extension_profile() else {
+            return;
+        };
+        let id = id.to_string();
+        for_each_extension(&profile, move |known| {
+            if let Some((_, ext)) = known.into_iter().find(|(i, _)| *i == id) {
+                f(ext);
+            }
+        });
+    }
+
+    /// Open the extension's popup or settings page in a tab.
+    fn open_extension(&mut self, id: &str, options: bool) {
+        let Some(e) = self.extensions.iter().find(|e| e.id == id && e.enabled) else {
+            return;
+        };
+        let page = if options { &e.options } else { &e.popup };
+        if let Some(page) = page {
+            let url = format!("chrome-extension://{id}/{}", page.trim_start_matches('/'));
+            self.use_standard_session();
+            self.new_tab(Some(url), true);
         }
     }
 
@@ -2799,6 +3231,43 @@ fn with_app_value<T, F: FnOnce(&mut App) -> T>(f: F) -> Option<T> {
 /// Prefix of the addresses of our own pages.
 const INTERNAL: &str = "about:rustchrome-";
 
+type Known = Vec<(String, ICoreWebView2BrowserExtension)>;
+
+/// Hand the extensions of a profile, with their ids, to `f`.
+fn for_each_extension(profile: &ICoreWebView2Profile7, f: impl FnOnce(Known) + 'static) {
+    let h = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |_hr, list| {
+        let mut out = Vec::new();
+        if let Some(list) = list {
+            let mut n = 0u32;
+            unsafe {
+                let _ = list.Count(&mut n);
+                for ext in (0..n).filter_map(|i| list.GetValueAtIndex(i).ok()) {
+                    let mut p = PWSTR::null();
+                    if ext.Id(&mut p).is_ok() {
+                        out.push((webview::take(p), ext));
+                    }
+                }
+            }
+        }
+        f(out);
+        Ok(())
+    }));
+    unsafe {
+        let _ = profile.GetBrowserExtensions(&h);
+    }
+}
+
+fn enable_extension(ext: &ICoreWebView2BrowserExtension, on: bool) {
+    let mut now = BOOL(0);
+    unsafe {
+        let _ = ext.IsEnabled(&mut now);
+        if now.as_bool() != on {
+            let h = BrowserExtensionEnableCompletedHandler::create(Box::new(|_hr| Ok(())));
+            let _ = ext.Enable(on, &h);
+        }
+    }
+}
+
 /// What the engine reports for a page rendered with `NavigateToString`, and for
 /// an empty webview.
 fn is_own_address(url: &str) -> bool {
@@ -2991,6 +3460,22 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             }
             LRESULT(0)
         }
+        WM_VPN => {
+            with_app(|a| a.push_state());
+            LRESULT(0)
+        }
+        WM_VPN_FILE => {
+            with_app(App::on_vpn_file);
+            LRESULT(0)
+        }
+        WM_RESTART_ENGINE => {
+            start_engine_again("The VPN is ready");
+            LRESULT(0)
+        }
+        WM_EXTENSION => {
+            with_app(App::on_extension_prepared);
+            LRESULT(0)
+        }
         WM_RECOVER_ENGINE => {
             recover_engine();
             LRESULT(0)
@@ -3023,9 +3508,19 @@ fn recover_engine() {
     if with_app_value(|a| a.note_crash() && !a.closing) != Some(true) {
         return;
     }
-    let env = webview::create_environment();
+    start_engine_again("The browser engine was restarted");
+}
+
+fn start_engine_again(notice: &'static str) {
+    let Some(Some(proxy)) = with_app_value(|a| (!a.closing).then(|| a.vpn.port())) else {
+        return;
+    };
+    let env = webview::create_environment(proxy);
     with_app(move |a| match env {
-        Ok(env) => a.rebuild(env),
+        Ok(env) => {
+            a.rebuild(env);
+            a.notice = Some(notice.into());
+        }
         Err(e) => a.fatal(&e),
     });
 }
@@ -3064,6 +3559,13 @@ fn run_shutdown(hwnd: HWND) {
         unsafe {
             let _ = c.Close();
         }
+    }
+    // Lets the VPN server know, so it frees the address at once.
+    if with_app_value(|a| a.vpn.is_on().then(|| a.vpn.stop()))
+        .flatten()
+        .is_some()
+    {
+        std::thread::sleep(Duration::from_millis(150));
     }
     unsafe {
         let _ = DestroyWindow(hwnd);

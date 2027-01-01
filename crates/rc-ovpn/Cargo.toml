@@ -1,0 +1,18 @@
+[package]
+name = "rc-ovpn"
+version = "0.3.2"
+edition = "2021"
+license = "MIT"
+description = "An OpenVPN client that runs inside the browser: no driver, no administrator rights."
+
+[dependencies]
+aes = "0.9"
+ctr = "0.10"
+hmac = "0.13"
+md-5 = "0.11"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+smoltcp = { version = "0.14", default-features = false, features = ["std", "async", "medium-ip", "proto-ipv4", "socket-tcp", "socket-tcp-cubic", "socket-dns", "proto-dns", "dns-max-server-count-4", "dns-max-result-count-8"] }
+socket2 = "0.6"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

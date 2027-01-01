@@ -51,7 +51,7 @@ jobs:
         run: |
           xvfb-run -a dbus-run-session -- cargo test --all-targets
           # Re-run the pure tests without a display so both paths are covered.
-          cargo test -p rc-core --all-targets
+          cargo test -p rc-core -p rc-ovpn --all-targets
 
       - name: Release build
         run: cargo build --release
@@ -95,11 +95,11 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: clippy
-        run: cargo clippy -p rc-core -p rustchrome-win --all-targets -- -D warnings
+        run: cargo clippy -p rc-core -p rc-ovpn -p rustchrome-win --all-targets -- -D warnings
 
       - name: cargo test
         run: |
-          cargo test -p rc-core --all-targets
+          cargo test -p rc-core -p rc-ovpn --all-targets
           if ($LastExitCode -ne 0) { exit $LastExitCode }
           cargo test -p rustchrome-win --all-targets
           if ($LastExitCode -ne 0) { exit $LastExitCode }
@@ -150,11 +150,11 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: clippy
-        run: cargo clippy -p rc-core -p rustchrome-win --all-targets -- -D warnings
+        run: cargo clippy -p rc-core -p rc-ovpn -p rustchrome-win --all-targets -- -D warnings
 
       - name: cargo test
         run: |
-          cargo test -p rc-core --all-targets
+          cargo test -p rc-core -p rc-ovpn --all-targets
           if ($LastExitCode -ne 0) { exit $LastExitCode }
           cargo test -p rustchrome-win --all-targets
           if ($LastExitCode -ne 0) { exit $LastExitCode }

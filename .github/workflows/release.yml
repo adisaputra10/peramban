@@ -107,10 +107,37 @@ jobs:
           Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
           Start-Sleep 5
           if ((Test-Path "$app\PerambanWeb.exe") -or (Test-Path $link)) { throw 'uninstall left files behind' }
+      - name: Build the MSI packages
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LastExitCode -ne 0) { exit $LastExitCode }
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          foreach ($p in @(@('x64', 'x86_64', 'PerambanWeb.msi'), @('arm64', 'aarch64', 'PerambanWeb-arm64.msi'))) {
+            wix build packaging\windows\peramban.wxs -arch $p[0] -d "Version=$v" -d "Exe=target\$($p[1])-pc-windows-msvc\release\rustchrome.exe" -pdbtype none -o "dist\$($p[2])"
+            if ($LastExitCode -ne 0) { exit $LastExitCode }
+          }
+      - name: Install the MSI, render a page, uninstall
+        shell: pwsh
+        run: |
+          $msi = "$PWD\dist\PerambanWeb.msi"
+          $app = "$env:LOCALAPPDATA\Programs\Peramban Web"
+          $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Peramban Web.lnk"
+          $p = Start-Process msiexec -ArgumentList '/i', "`"$msi`"", '/qn', '/l*v', 'msi.log' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content msi.log -Tail 80; throw "msiexec exit $($p.ExitCode)" }
+          if (-not (Test-Path $link)) { throw 'no Start menu shortcut' }
+          $env:RUSTCHROME_SMOKE_OUT = "$PWD\smoke-msi.txt"
+          $p = Start-Process "$app\PerambanWeb.exe" -ArgumentList '--smoke-test' -PassThru -Wait
+          Get-Content smoke-msi.txt
+          if ($p.ExitCode -ne 0 -or -not (Select-String -Path smoke-msi.txt -Pattern '^OK')) { throw 'the installed browser did not render a page' }
+          $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn' -PassThru -Wait
+          if ($p.ExitCode -ne 0 -or (Test-Path "$app\PerambanWeb.exe") -or (Test-Path $link)) { throw 'uninstall left files behind' }
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-windows
-          path: dist/PerambanWeb-Setup.exe
+          path: |
+            dist/PerambanWeb-Setup.exe
+            dist/*.msi
           if-no-files-found: error
 
   publish:

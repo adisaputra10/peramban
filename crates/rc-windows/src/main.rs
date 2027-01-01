@@ -10,9 +10,11 @@
 mod app;
 mod chrome;
 mod downloads;
+mod extensions;
 mod pages;
 mod privacy;
 mod titlebar;
+mod vpn;
 mod webview;
 mod window;
 
@@ -83,8 +85,9 @@ fn run(smoke: bool, probe: Option<String>) -> Result<(), String> {
     titlebar::create_buttons(hwnd, hinst)
         .map_err(|e| format!("could not create the caption buttons: {e}"))?;
 
-    let env = webview::create_environment()?;
-    let app = Rc::new(RefCell::new(app::App::new(hwnd, env, smoke, probe)));
+    let vpn = vpn::Vpn::load(hwnd, app::WM_VPN);
+    let env = webview::create_environment(vpn.port())?;
+    let app = Rc::new(RefCell::new(app::App::new(hwnd, env, vpn, smoke, probe)));
     app::install(app.clone());
     app::with_app(|a| a.boot());
 
