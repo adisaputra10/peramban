@@ -95,6 +95,12 @@ jobs:
       - name: Install, render a page, uninstall
         shell: pwsh
         run: |
+          # The reason also becomes an annotation, readable without the log.
+          trap {
+            $log = Get-Content "$env:RUSTCHROME_SMOKE_OUT.log" -Tail 12 -ErrorAction SilentlyContinue | ForEach-Object { $_.Substring(0, [Math]::Min(160, $_.Length)) }
+            Write-Output "::error::$(("$_", $log | Out-String) -join ' ' -replace '\r?\n', '%0A')"
+            exit 1
+          }
           $p = Start-Process dist\PerambanWeb-Setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/LOG=setup.log' -PassThru -Wait
           if ($p.ExitCode -ne 0) { Get-Content setup.log; throw "setup exit $($p.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\Peramban Web"
@@ -103,10 +109,11 @@ jobs:
           $env:RUSTCHROME_SMOKE_OUT = "$PWD\smoke.txt"
           $p = Start-Process "$app\PerambanWeb.exe" -ArgumentList '--smoke-test' -PassThru -Wait
           Get-Content smoke.txt
-          if ($p.ExitCode -ne 0 -or -not (Select-String -Path smoke.txt -Pattern '^OK')) { throw 'the installed browser did not render a page' }
+          if ($p.ExitCode -ne 0 -or -not (Select-String -Path smoke.txt -Pattern '^OK')) { throw "the installed browser did not render a page: exit $($p.ExitCode), $(Get-Content smoke.txt -Raw)" }
           Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
-          Start-Sleep 5
-          if ((Test-Path "$app\PerambanWeb.exe") -or (Test-Path $link)) { throw 'uninstall left files behind' }
+          # The uninstaller continues in a copy of itself after it returns.
+          for ($i = 0; $i -lt 30 -and ((Test-Path "$app\PerambanWeb.exe") -or (Test-Path $link)); $i++) { Start-Sleep 1 }
+          if ((Test-Path "$app\PerambanWeb.exe") -or (Test-Path $link)) { throw "uninstall left files behind: $((Get-ChildItem $app -ErrorAction SilentlyContinue).Name -join ', ')" }
       - name: Build the MSI packages
         shell: pwsh
         run: |
@@ -120,6 +127,12 @@ jobs:
       - name: Install the MSI, render a page, uninstall
         shell: pwsh
         run: |
+          # The reason also becomes an annotation, readable without the log.
+          trap {
+            $log = Get-Content "$env:RUSTCHROME_SMOKE_OUT.log" -Tail 12 -ErrorAction SilentlyContinue | ForEach-Object { $_.Substring(0, [Math]::Min(160, $_.Length)) }
+            Write-Output "::error::$(("$_", $log | Out-String) -join ' ' -replace '\r?\n', '%0A')"
+            exit 1
+          }
           $msi = "$PWD\dist\PerambanWeb.msi"
           $app = "$env:LOCALAPPDATA\Programs\Peramban Web"
           $link = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Peramban Web.lnk"
@@ -129,7 +142,7 @@ jobs:
           $env:RUSTCHROME_SMOKE_OUT = "$PWD\smoke-msi.txt"
           $p = Start-Process "$app\PerambanWeb.exe" -ArgumentList '--smoke-test' -PassThru -Wait
           Get-Content smoke-msi.txt
-          if ($p.ExitCode -ne 0 -or -not (Select-String -Path smoke-msi.txt -Pattern '^OK')) { throw 'the installed browser did not render a page' }
+          if ($p.ExitCode -ne 0 -or -not (Select-String -Path smoke-msi.txt -Pattern '^OK')) { throw "the installed browser did not render a page: exit $($p.ExitCode), $(Get-Content smoke-msi.txt -Raw)" }
           $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn' -PassThru -Wait
           if ($p.ExitCode -ne 0 -or (Test-Path "$app\PerambanWeb.exe") -or (Test-Path $link)) { throw 'uninstall left files behind' }
       - uses: actions/upload-artifact@v4
