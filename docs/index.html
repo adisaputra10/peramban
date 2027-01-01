@@ -7,7 +7,7 @@
 <meta name="description" content="Peramban kecil berbasis Rust untuk Windows dan Linux, dengan pemblokir pelacak bawaan dan tab yang tidur otomatis.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>
-  /* No web fonts, scripts or trackers: the page loads nothing from third parties. */
+  /* No web fonts or trackers: the page loads nothing from third parties. */
   :root { color-scheme: light dark;
     --bg: light-dark(#ffe3dc, #1c1512); --ink: light-dark(#1a1817, #f7e9e4);
     --panel: light-dark(#fff6f3, #2a201c); --line: light-dark(#d9b5ab, #55433c);
@@ -35,6 +35,8 @@
   .btns { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
   .btn { background: var(--deep); color: #fff; padding: 11px 20px; border-radius: 4px; font-weight: 700; text-decoration: none; }
   .deep .btn.light { background: #fff; color: #0b4f57; display: inline-block; }
+  .btn.big { padding: 15px 26px; font-size: 19px; }
+  ol { margin: 0 0 18px; padding-left: 22px; max-width: 60ch; }
   .btn.alt { background: none; color: inherit; box-shadow: inset 0 0 0 2px currentColor; }
   figure { margin: 0; }
   figcaption, .note { font-size: 15px; }
@@ -64,7 +66,7 @@
 <body>
 <nav>
   <a class="brand" href="#top"><img src="icon.svg" width="30" height="30" alt="">Peramban Web</a>
-  <a href="#ukuran">Pengukuran</a><a href="#fitur">Fitur</a><a href="#batasan">Batasan</a><a href="#pasang">Pasang</a>
+  <a href="#ukuran">Pengukuran</a><a href="#fitur">Fitur</a><a href="#batasan">Batasan</a><a href="#pasang">Cara memasang</a>
   <a href="https://github.com/adisaputra10/peramban">GitHub</a>
 </nav>
 
@@ -72,7 +74,8 @@
   <div>
     <h1>Sepuluh tab terbuka, RAM 65% lebih kecil dari Chrome</h1>
     <p>Peramban Web adalah peramban kecil berbasis Rust untuk Windows dan Linux. Pelacak diblokir sejak awal, iklan bisa ikut diblokir lewat satu setelan, dan tab yang tidak dipakai ditidurkan otomatis.</p>
-    <div class="btns"><a class="btn" href="#pasang">Pasang sekarang</a><a class="btn alt" href="https://github.com/adisaputra10/peramban">Lihat kode sumber</a></div>
+    <div class="btns"><a class="btn big" id="dl" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe">Unduh untuk Windows</a><a class="btn alt big" id="dl2" href="#linux">Unduh untuk Linux</a></div>
+    <p class="note" id="dlnote" style="margin-top:12px">Gratis, 2,9 MB, untuk Windows 10 dan 11. <a href="#pasang">Cara memasang</a></p>
   </div>
   <figure>
     <figcaption>RAM yang dipakai, dalam MB</figcaption>
@@ -139,19 +142,29 @@
 </div></section>
 
 <section class="band deep" id="pasang"><div class="in">
-  <h2>Pasang Peramban Web</h2>
+  <h2>Cara memasang</h2>
   <div class="cols" style="align-items:start">
-  <div>
+  <div id="windows">
     <h3>Windows 10 dan 11</h3>
-    <p>Unduh, buka, lalu klik Install. Tidak perlu hak administrator, dan satu berkas ini cocok untuk x64 maupun ARM64.</p>
+    <ol>
+      <li>Klik tombol di bawah untuk mengunduh installer.</li>
+      <li>Buka berkas <b>PerambanWeb-Setup.exe</b> di folder Downloads.</li>
+      <li>Kalau muncul layar biru "Windows protected your PC", klik <b>More info</b>, lalu <b>Run anyway</b>. Ini muncul karena installer belum ditandatangani secara digital.</li>
+      <li>Setujui lisensi, klik <b>Next</b>, lalu <b>Install</b>. Peramban Web akan ada di Start menu.</li>
+    </ol>
     <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe">Unduh untuk Windows</a></p>
-    <p class="note">Installer belum ditandatangani secara digital, jadi Windows bisa menampilkan peringatan. Pilih <b>More info</b>, lalu <b>Run anyway</b>.</p>
   </div>
-  <div>
-    <h3>Linux</h3>
-    <p>Jalankan perintah ini di terminal. Berlaku untuk Ubuntu 22.04+, Debian 12+, Fedora, dan Arch, di x86_64 maupun ARM64.</p>
+  <div id="linux">
+    <h3>Ubuntu dan Debian</h3>
+    <ol>
+      <li>Klik tombol di bawah untuk mengunduh berkas <b>.deb</b>.</li>
+      <li>Klik kanan berkasnya, lalu buka dengan App Center atau Software Install.</li>
+      <li>Klik <b>Install</b> dan masukkan kata sandi komputer Anda.</li>
+    </ol>
+    <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-amd64.deb">Unduh .deb</a></p>
+    <p class="note">Untuk Ubuntu 22.04+ dan Debian 12+. Komputer ARM: <a href="https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-arm64.deb">unduh .deb ARM64</a>.</p>
+    <h3 style="margin-top:24px">Fedora, Arch, atau lewat terminal</h3>
     <pre tabindex="0">curl -fsSL https://adisaputra10.github.io/peramban/install.sh | bash</pre>
-    <p class="note">Anda akan diminta kata sandi <code>sudo</code> untuk memasang paket sistem. Pengguna Ubuntu dan Debian juga bisa <a href="https://github.com/adisaputra10/peramban/releases/latest">mengunduh berkas .deb</a>.</p>
   </div>
   </div>
   <p class="note" style="margin-top:20px">Bookmark dan setelan tetap tersimpan saat aplikasi diperbarui atau dihapus. <a href="https://github.com/adisaputra10/peramban/blob/main/docs/SETUP.md">Cara menghapus dan membangun dari kode sumber</a></p>
@@ -161,5 +174,19 @@
   <p>Repo ini adalah turunan dari <a href="https://github.com/RustChrome/RustChrome">RustChrome/RustChrome</a>, karya para kontributor RustChrome, dengan perbaikan kestabilan tambahan. <a href="https://github.com/adisaputra10/peramban/blob/main/LICENSE">Lisensi MIT</a>.</p>
   <p>Proyek ini tidak berafiliasi dengan Google. Chrome adalah merek dagang Google LLC.</p>
 </div></footer>
+<script>
+  // Put the visitor's own system first. Without JavaScript both buttons still work.
+  {
+    const ua = navigator.userAgent, q = (id) => document.getElementById(id);
+    const note = (t) => { q('dlnote').firstChild.textContent = t; };
+    if (/Android|iPhone|iPad|Macintosh/.test(ua)) {
+      note('Peramban Web hanya untuk komputer Windows dan Linux. Buka halaman ini di komputer Anda. ');
+    } else if (/Linux/.test(ua)) {
+      q('dl').textContent = 'Unduh untuk Linux (.deb)'; q('dl').href = 'https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-amd64.deb';
+      q('dl2').textContent = 'Unduh untuk Windows'; q('dl2').href = 'https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe';
+      note('Gratis, 0,5 MB, untuk Ubuntu 22.04+ dan Debian 12+. Fedora, Arch, atau ARM: ');
+    }
+  }
+</script>
 </body>
 </html>
