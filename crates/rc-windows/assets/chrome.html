@@ -164,6 +164,10 @@
   }
   #findinput:focus { border-color: var(--url-border); }
   #findcount { color: var(--btn-fg); min-width: 46px; font-variant-numeric: tabular-nums; }
+  #pwbar { display: flex; align-items: center; gap: 14px; padding: 7px 14px; background: var(--toolbar); border-top: 1px solid var(--sep); font-size: 13px; }
+  #pwbar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #panel-pw { top: 74px; right: 8px; width: 460px; max-width: calc(100vw - 16px); max-height: 72vh; overflow: auto; }
+  .field { min-width: 0; padding: 5px 8px; font: inherit; background: var(--url-bg); color: var(--url-fg); border: 1px solid var(--sep); border-radius: 6px; }
   .fb {
     width: 24px; height: 24px; border-radius: 999px;
     display: flex; align-items: center; justify-content: center; color: var(--btn-fg);
@@ -258,6 +262,9 @@
     <button class="tb" id="star" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark">
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2.6l1.7 3.4 3.8.6-2.7 2.7.6 3.7L8 11.3l-3.4 1.7.6-3.7L2.5 6.6l3.8-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
     </button>
+    <button class="tb hidden" id="pw-btn" title="Fill in a saved password" aria-label="Fill in a saved password">
+      <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="5.2" cy="10.8" r="2.9" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7.3 8.7L13 3M10.6 5.4l2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    </button>
     <button class="tb hidden" id="vpn-btn" title="VPN is connected">VPN</button>
     <button class="tb hidden" id="ext-btn" title="Extensions" aria-label="Extensions">
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M6.2 3.9a1.6 1.6 0 1 1 3.2 0v.6h2.1a1 1 0 0 1 1 1v2h.3a1.6 1.6 0 1 1 0 3.2h-.3v2a1 1 0 0 1-1 1H4.3a1 1 0 0 1-1-1v-2.1h.5a1.5 1.5 0 0 0 0-3h-.5V5.5a1 1 0 0 1 1-1h1.9z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
@@ -276,6 +283,13 @@
     <button class="fb" id="findprev" title="Previous (Shift+Enter)">↑</button>
     <button class="fb" id="findnext" title="Next (Enter)">↓</button>
     <button class="fb" id="findclose" title="Close (Esc)">✕</button>
+  </div>
+
+  <div id="pwbar" class="hidden" role="alert">
+    <span id="pwbar-text"></span>
+    <button class="link" id="pw-save" style="font-weight:700">Save</button>
+    <button class="link" id="pw-never">Never for this site</button>
+    <button class="fb" id="pw-later" title="Not now" aria-label="Not now">✕</button>
   </div>
 
   <div id="progress"></div>
@@ -299,6 +313,7 @@
   <button class="item" data-act="downloads-folder"><span>Downloads folder</span></button>
   <button class="item" data-act="page-setup"><span>First-run setup</span></button>
   <button class="item" data-act="page-bookmarks"><span>Bookmarks</span></button>
+  <button class="item" data-act="passwords"><span>Passwords…</span></button>
   <button class="item" data-act="extensions"><span>Extensions…</span></button>
   <button class="item" data-act="vpn"><span>VPN…</span><span class="key" id="vpnlabel"></span></button>
   <button class="item" data-act="page-privacy"><span>Privacy</span></button>
@@ -439,6 +454,28 @@
     <button class="link" id="ext-add">Add</button>
   </div>
   <div class="row"><div class="hint">Extensions do not update by themselves: add them again to update. They do not run in incognito tabs.</div></div>
+</div>
+
+<div id="panel-pw" class="panel hidden">
+  <div class="panel-head"><span>Passwords</span><button class="fb" data-close="panel-pw">✕</button></div>
+  <div class="row hidden" id="pw-error-row"><div class="label" id="pw-error" style="color:#d93025;overflow-wrap:anywhere"></div></div>
+  <div id="pw-here"></div>
+  <div class="row"><input class="field" id="pw-search" placeholder="Search saved passwords" aria-label="Search saved passwords" spellcheck="false" style="flex:1"></div>
+  <div id="pw-list"></div>
+  <div class="sep"></div>
+  <div class="row"><div><div class="label">Add a password</div><div class="hint">The same site and user name again replaces the old password</div></div></div>
+  <div class="row">
+    <input class="field" id="pw-site" placeholder="example.com" aria-label="Site" spellcheck="false" style="flex:1.2">
+    <input class="field" id="pw-user" placeholder="User name" aria-label="User name" spellcheck="false" autocomplete="off" style="flex:1">
+    <input class="field" id="pw-pass" type="password" placeholder="Password" aria-label="Password" autocomplete="off" style="flex:1">
+    <button class="link" id="pw-add">Add</button>
+  </div>
+  <div class="row"><div><div class="label">Import</div><div class="hint">A CSV file exported from Chrome, Edge, Firefox or Bitwarden</div></div>
+    <button class="link" id="pw-import" style="white-space:nowrap">Choose file…</button></div>
+  <div class="row"><div><div class="label">Offer to save passwords</div><div class="hint">Asks after you sign in to a site. Never in incognito tabs.</div></div>
+    <button class="toggle" data-pref="offer_passwords" aria-label="Offer to save passwords"></button></div>
+  <div id="pw-never-list"></div>
+  <div class="row"><div class="hint">Passwords are encrypted for your Windows account and stay on this computer. They are kept in a Private Session too. There is no backup: if you reset Windows, they are gone.</div></div>
 </div>
 
 <div id="panel-vpn" class="panel hidden">
@@ -659,6 +696,7 @@
 
     renderExtensions(s);
     renderVpn(s.vpn);
+    renderPw(s.pw);
     if (s.notice && s.notice !== lastNotice) {
       lastNotice = s.notice;
       toast(s.notice);
@@ -766,6 +804,70 @@
       box.appendChild(row);
     }
   }
+
+  // ------------------------------------------------------------- passwords
+  let pw = { logins: [], never: [] }, pwShown = null, pwTimer = null;
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+  const button = (text, fn) => { const b = el("button", "link", text); b.addEventListener("click", fn); return b; };
+  const noName = "(no user name)";
+
+  function renderPw(p) {
+    $("pw-btn").classList.toggle("hidden", !p.here.length);
+    const ask = p.ask;
+    $("pwbar").classList.toggle("hidden", !ask);
+    if (ask) {
+      $("pwbar-text").textContent = (ask.update ? "Update the password for " : "Save the password for ") + ask.site + (ask.user ? " (" + ask.user + ")" : "") + "?";
+      $("pw-save").textContent = ask.update ? "Update" : "Save";
+    }
+    const box = $("pw-here");
+    box.textContent = "";
+    for (const l of p.here) {
+      const row = el("div", "row");
+      const who = el("div");
+      who.style.cssText = "flex:1;min-width:0;overflow-wrap:anywhere";
+      who.append(el("div", "label", l.user || noName), el("div", "hint", "For this site"));
+      row.append(who, button("Fill in", () => { post({ cmd: "pwfill", id: l.id }); closePanels(); }));
+      box.appendChild(row);
+    }
+    if (p.here.length) box.appendChild(el("div", "sep"));
+    if (p.pick) openPw();
+  }
+  function renderPwList() {
+    $("pw-error-row").classList.toggle("hidden", !pw.error && !pw.unreadable);
+    $("pw-error").textContent = pw.error || (pw.unreadable ? "The saved passwords cannot be read by this Windows account. The file is kept; new passwords go into a new one." : "");
+    const box = $("pw-list"), q = $("pw-search").value.trim().toLowerCase();
+    box.textContent = "";
+    const hits = pw.logins.filter((l) => (l.site + " " + l.user).toLowerCase().includes(q));
+    if (!hits.length) box.appendChild(el("div", "empty", pw.logins.length ? "Nothing found." : "No saved passwords yet."));
+    for (const l of hits) {
+      const row = el("div", "row");
+      const who = el("div");
+      who.style.cssText = "flex:1;min-width:0;overflow-wrap:anywhere";
+      who.append(el("div", "label", l.site), el("div", "hint", l.user || noName));
+      const shown = pwShown && pwShown.id === l.id;
+      if (shown) { const t = el("div", "label", pwShown.text); t.style.cssText = "font-family:Consolas,monospace;user-select:text;margin-top:4px"; who.appendChild(t); }
+      row.append(who,
+        button(shown ? "Hide" : "Show", () => { if (shown) { pwShown = null; renderPwList(); } else post({ cmd: "pwshow", id: l.id, which: "show" }); }),
+        button("Copy", () => post({ cmd: "pwshow", id: l.id, which: "copy" })),
+        button("Remove", () => { if (confirm("Remove the password of " + (l.user || noName) + " for " + l.site + "?")) post({ cmd: "pwremove", id: l.id }); }));
+      box.appendChild(row);
+    }
+    const never = $("pw-never-list");
+    never.textContent = "";
+    for (const o of pw.never) {
+      const row = el("div", "row");
+      row.append(el("div", "hint", "Never asks on " + o), button("Ask again", () => post({ cmd: "pwaskagain", text: o })));
+      never.appendChild(row);
+    }
+  }
+  function showPw(p) {
+    pwShown = p;
+    renderPwList();
+    clearTimeout(pwTimer);
+    pwTimer = setTimeout(() => { pwShown = null; renderPwList(); }, 20000);
+  }
+  function openPw() { $("pw-search").value = ""; post({ cmd: "pwlist" }); openPanel("panel-pw"); }
+
   function openVpn() { openPanel("panel-vpn"); post({ cmd: "vpnshown" }); }
 
   let lastPending = null;
@@ -901,7 +1003,7 @@
     // webview, which sits directly below the chrome. Rust clamps to the client
     // height. See #15.
     let panelOpen = false;
-    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "panel-ext", "panel-vpn", "tabsearch"]) {
+    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "panel-ext", "panel-vpn", "panel-pw", "tabsearch"]) {
       const p = $(id);
       if (p && !p.classList.contains("hidden")) { panelOpen = true; break; }
     }
@@ -911,9 +1013,10 @@
   if (window.ResizeObserver) new ResizeObserver(reportHeight).observe($("chrome"));
 
   function closePanels() {
-    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "panel-ext", "panel-vpn", "tabsearch"]) $(id).classList.add("hidden");
+    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "panel-ext", "panel-vpn", "panel-pw", "tabsearch"]) $(id).classList.add("hidden");
     $("scrim").classList.remove("show");
     menuOpen = false;
+    if (pwShown) { pwShown = null; renderPwList(); }
     reportHeight();
   }
   function openPanel(id) {
@@ -935,6 +1038,21 @@
 
   $("newtab").addEventListener("click", () => post({ cmd: "newtab" }));
   $("vpn-btn").addEventListener("click", openVpn);
+  $("pw-btn").addEventListener("click", () => {
+    const here = state.pw.here;
+    if (here.length === 1) post({ cmd: "pwfill", id: here[0].id }); else openPw();
+  });
+  for (const [id, which] of [["pw-save", "save"], ["pw-never", "never"], ["pw-later", "later"]]) {
+    $(id).addEventListener("click", () => post({ cmd: "pwanswer", which }));
+  }
+  $("pw-search").addEventListener("input", renderPwList);
+  $("pw-import").addEventListener("click", () => post({ cmd: "pwimport" }));
+  $("pw-add").addEventListener("click", () => {
+    const ok = $("pw-site").value.trim() && $("pw-pass").value;
+    post({ cmd: "pwset", text: $("pw-site").value, label: $("pw-user").value, key: $("pw-pass").value });
+    if (ok) for (const id of ["pw-site", "pw-user", "pw-pass"]) $(id).value = "";
+  });
+  $("pw-pass").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pw-add").click(); });
   $("vpn-add").addEventListener("click", () => { post({ cmd: "vpnadd", text: $("vpn-src").value }); $("vpn-src").value = ""; });
   $("vpn-src").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("vpn-add").click(); } });
   $("vpn-choose").addEventListener("click", () => post({ cmd: "vpnchoose" }));
@@ -980,6 +1098,7 @@
     "page-bookmarks": () => post({ cmd: "page", which: "bookmarks" }),
     extensions: () => openPanel("panel-ext"),
     vpn: () => openVpn(),
+    passwords: () => openPw(),
     "page-privacy": () => post({ cmd: "page", which: "privacy" }),
     downloads: () => openPanel("panel-downloads"),
     newidentity: () => { if (confirm("Clear cookies and site data and close every tab?")) post({ cmd: "newidentity" }); },
@@ -1004,7 +1123,7 @@
       const fn = menuActions[act];
       if (fn) fn();
       // These open a panel of their own, which replaces the menu.
-      if (!["downloads", "settings", "closed", "extensions", "vpn", "tabsearch"].includes(act)) closePanels();
+      if (!["downloads", "settings", "closed", "extensions", "vpn", "passwords", "tabsearch"].includes(act)) closePanels();
     });
   }
   for (const b of document.querySelectorAll("[data-pref]")) {
@@ -1098,7 +1217,10 @@
 
   if (bridge) {
     bridge.addEventListener("message", (e) => {
-      if (e.data && typeof e.data === "object" && e.data.tabs) render(e.data);
+      if (!e.data || typeof e.data !== "object") return;
+      if (e.data.tabs) render(e.data);
+      else if (e.data.passwords) { pw = e.data.passwords; renderPwList(); }
+      else if (e.data.password) showPw(e.data.password);
     });
   }
   reportHeight();

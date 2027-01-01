@@ -12,6 +12,7 @@ mod chrome;
 mod downloads;
 mod extensions;
 mod pages;
+mod passwords;
 mod privacy;
 mod titlebar;
 mod vpn;

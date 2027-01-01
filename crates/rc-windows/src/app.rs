@@ -19,14 +19,15 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
     BrowserExtensionRemoveCompletedHandler, ClearBrowsingDataCompletedHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-    HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ContentLoadingEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
+    ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
 };
-use windows::core::{Interface, BOOL, HSTRING, PWSTR};
+use windows::core::{h, Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::Threading::{
     OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -35,6 +36,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::extensions::{self, Extension};
+use crate::passwords::{self, Login, Offer, Report, Vault};
 use crate::{chrome, downloads, pages, privacy, titlebar, vpn, webview, window};
 
 /// Process start, for the startup measurement.
@@ -64,6 +66,32 @@ const WM_RESTART_ENGINE: u32 = WM_APP + 6;
 /// The extension worker left its answer in [`PREPARED`].
 const WM_EXTENSION: u32 = WM_APP + 3;
 static PREPARED: std::sync::Mutex<Option<Result<Extension, String>>> = std::sync::Mutex::new(None);
+
+/// A password dialog is done and left its answer in [`PASSWORD_EVENT`].
+const WM_PASSWORDS: u32 = WM_APP + 7;
+static PASSWORD_EVENT: std::sync::Mutex<Option<PasswordEvent>> = std::sync::Mutex::new(None);
+
+enum PasswordEvent {
+    /// The export file to import, if one was chosen.
+    File(Option<String>),
+    /// Whether Windows recognised the user.
+    Confirmed(bool),
+}
+
+/// How long a password stays available after the user has confirmed who they are.
+const CONFIRMED_FOR: Duration = Duration::from_secs(120);
+/// How long a login that was typed waits for a sign that it worked.
+const ATTEMPT_FOR: Duration = Duration::from_secs(120);
+
+/// A login typed into a page.
+struct Typed {
+    tab: u64,
+    doc: String,
+    origin: String,
+    user: String,
+    pass: String,
+    at: Instant,
+}
 
 pub fn install(app: Rc<RefCell<App>>) {
     APP.with(|c| *c.borrow_mut() = Some(app));
@@ -150,6 +178,10 @@ struct Tab {
     is_new_tab: bool,
     /// Isolated InPrivate controller (incognito tab).
     incognito: bool,
+    /// Origin and script context of the page that reported last.
+    pw_page: Option<(String, i64)>,
+    /// Origin and user name of a sign-in that asks for the password later.
+    pw_name: Option<(String, String)>,
 }
 
 // ------------------------------------------------------------------------ app
@@ -220,6 +252,19 @@ pub struct App {
     vpn_offer: Option<String>,
     /// A file just picked, until the panel has been told.
     vpn_chosen: Option<String>,
+    vault: Vault,
+    /// Typed, but not yet known to work.
+    pw_typed: Option<Typed>,
+    /// The user is being asked whether to save this.
+    pw_ask: Option<(Typed, Offer)>,
+    /// Show the logins of this site once.
+    pw_pick: bool,
+    pw_error: Option<String>,
+    /// A file dialog or a question by Windows is open.
+    pw_busy: bool,
+    /// What to do with which login once Windows recognised the user.
+    pw_wanted: Option<(u64, bool)>,
+    pw_confirmed: Option<Instant>,
 }
 
 impl App {
@@ -289,6 +334,14 @@ impl App {
             vpn_error: None,
             vpn_offer: None,
             vpn_chosen: None,
+            vault: Vault::load(),
+            pw_typed: None,
+            pw_ask: None,
+            pw_pick: false,
+            pw_error: None,
+            pw_busy: false,
+            pw_wanted: None,
+            pw_confirmed: None,
         }
     }
 
@@ -557,6 +610,8 @@ impl App {
             loading: false,
             is_new_tab: false,
             incognito,
+            pw_page: None,
+            pw_name: None,
         });
         if activate || self.tabs.len() == 1 {
             self.active = self.tabs.len() - 1;
@@ -622,6 +677,7 @@ impl App {
                 self.tabs[idx].controller = Some(created.controller);
                 self.tabs[idx].webview = Some(created.webview.clone());
                 self.reinstall_scripts(idx);
+                self.tabs[idx].pw_page = None;
                 self.sync_extensions();
 
                 // The engine loads the address itself in a window it was given.
@@ -738,8 +794,22 @@ impl App {
             let mut t = 0i64;
             let _ = wv.add_WebResourceRequested(&h, &mut t);
 
+            // -- logins. Only here the page that is shown is the new one.
+            let h = ContentLoadingEventHandler::create(Box::new(move |sender, _a| {
+                if let Some(wv) = sender {
+                    watch_passwords(&wv, id);
+                }
+                Ok(())
+            }));
+            let mut t = 0i64;
+            let _ = wv.add_ContentLoading(&h, &mut t);
+
             // -- navigation finished
-            let h = NavigationCompletedEventHandler::create(Box::new(move |_s, args| {
+            let h = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                // Again for pages that come back from the history cache.
+                if let Some(wv) = sender {
+                    watch_passwords(&wv, id);
+                }
                 let (ok, status, http, nav_id) = match &args {
                     Some(a) => {
                         let mut nav_id = 0u64;
@@ -2283,6 +2353,7 @@ impl App {
                 "block_ads": self.prefs.block_ads,
                 "block_trackers": self.prefs.block_trackers,
                 "tabs_in_titlebar": self.prefs.tabs_in_titlebar,
+                "offer_passwords": self.prefs.offer_passwords,
             },
             "titlebar": { "supported": self.titlebar_supported, "tabs": titlebar::enabled() },
             "shields": self.shields,
@@ -2303,6 +2374,20 @@ impl App {
                 "profiles": self.vpn.snapshot(), "error": self.vpn_error,
                 "offer": self.vpn_offer, "show": self.vpn_show,
                 "chosen": self.vpn_chosen,
+            },
+            "pw": {
+                "ask": self.pw_ask.as_ref().map(|(t, offer)| json!({
+                    "site": passwords::site(&t.origin),
+                    "user": match offer { Offer::Update(u) => u, _ => &t.user },
+                    "update": matches!(offer, Offer::Update(_)),
+                })),
+                // The logins for the page that is open.
+                "here": active.and_then(|t| passwords::origin_of(&t.url)).map(|o| {
+                    self.vault.for_origin(&o).iter()
+                        .map(|l| json!({ "id": l.id, "user": l.user }))
+                        .collect::<Vec<_>>()
+                }).unwrap_or_default(),
+                "pick": self.pw_pick,
             },
             // The extension whose store page is open.
             "ext_offer": active.and_then(|t| extensions::store_id(&t.url)),
@@ -2537,6 +2622,30 @@ impl App {
                 self.push_state();
             }
             "vpnstop" => self.vpn.stop(),
+            "pwlist" => {
+                self.pw_error = None;
+                self.send_passwords();
+            }
+            "pwanswer" => self.answer_password(&msg.which.unwrap_or_default()),
+            "pwfill" => self.fill_password(self.active, msg.id.unwrap_or(0)),
+            "pwset" => {
+                let (user, pass) = (msg.label.unwrap_or_default(), msg.key.unwrap_or_default());
+                self.add_password(&msg.text.unwrap_or_default(), user.trim(), &pass);
+            }
+            "pwremove" => {
+                self.pw_error = self.vault.remove(msg.id.unwrap_or(0)).err();
+                self.send_passwords();
+                self.push_state();
+            }
+            "pwaskagain" => {
+                self.pw_error = self.vault.ask_again(&msg.text.unwrap_or_default()).err();
+                self.send_passwords();
+            }
+            "pwshow" => {
+                self.pw_wanted = Some((msg.id.unwrap_or(0), msg.which.as_deref() == Some("copy")));
+                self.reveal_password();
+            }
+            "pwimport" => self.choose_password_file(),
             "vpnremove" => {
                 self.vpn_error = self.vpn.remove(&msg.text.unwrap_or_default()).err();
                 self.push_state();
@@ -2575,7 +2684,12 @@ impl App {
         let hwnd = self.hwnd.0 as isize;
         std::thread::spawn(move || {
             let hwnd = HWND(hwnd as *mut core::ffi::c_void);
-            let path = vpn::choose_file(hwnd);
+            let path = vpn::choose_file(
+                hwnd,
+                h!("Choose a VPN profile"),
+                h!("VPN profiles (*.ovpn, *.conf, *.tar)"),
+                h!("*.ovpn;*.conf;*.tar"),
+            );
             *VPN_FILE.lock().unwrap_or_else(|e| e.into_inner()) = path;
             unsafe {
                 let _ = PostMessageW(Some(hwnd), WM_VPN_FILE, WPARAM(0), LPARAM(0));
@@ -2602,6 +2716,264 @@ impl App {
             Err(e) => self.vpn_error = Some(e),
         }
         self.push_state();
+    }
+
+    // ----------------------------------------------------------------- passwords
+
+    /// The script in a page of tab `id` noticed something about a login.
+    fn on_password_report(&mut self, id: u64, r: Report, context: i64) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        self.tabs[idx].pw_page = Some((r.origin.clone(), context));
+        match r.t.as_str() {
+            "name" => self.tabs[idx].pw_name = Some((r.origin, r.user)),
+            "want" => self.offer_logins(idx, &r.origin, &r.user),
+            "try" => {
+                // An incognito tab leaves nothing behind.
+                if self.tabs[idx].incognito || !self.prefs.offer_passwords {
+                    return;
+                }
+                let earlier = self.tabs[idx].pw_name.as_ref();
+                let user = match earlier.filter(|n| r.user.is_empty() && n.0 == r.origin) {
+                    Some(n) => n.1.clone(),
+                    None => r.user,
+                };
+                self.pw_typed = Some(Typed {
+                    tab: id,
+                    doc: r.doc,
+                    origin: r.origin,
+                    user,
+                    pass: r.pass,
+                    at: Instant::now(),
+                });
+            }
+            "gone" => {
+                if self.pw_typed.as_ref().is_some_and(|t| t.doc == r.doc) {
+                    self.ask_to_save();
+                }
+            }
+            "page" => {
+                // The question went unanswered and the user moved on.
+                let old = |t: &Typed| t.tab == id && t.at.elapsed() > ATTEMPT_FOR;
+                if self.pw_ask.as_ref().is_some_and(|(t, _)| old(t)) {
+                    self.pw_ask = None;
+                    self.push_state();
+                }
+                let next = |t: &Typed| t.tab == id && t.doc != r.doc;
+                if self.pw_typed.as_ref().is_some_and(next) {
+                    // Another password field usually means it was refused.
+                    if r.form {
+                        self.pw_typed = None;
+                    } else {
+                        self.ask_to_save();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ask_to_save(&mut self) {
+        let Some(t) = self.pw_typed.take() else {
+            return;
+        };
+        if t.at.elapsed() > ATTEMPT_FOR {
+            return;
+        }
+        let offer = self.vault.offer(&t.origin, &t.user, &t.pass);
+        if offer != Offer::Nothing {
+            self.pw_ask = Some((t, offer));
+            self.push_state();
+        }
+    }
+
+    fn answer_password(&mut self, answer: &str) {
+        let Some((t, offer)) = self.pw_ask.take() else {
+            return;
+        };
+        let r = match answer {
+            "save" => {
+                let user = match offer {
+                    Offer::Update(user) => user,
+                    _ => t.user,
+                };
+                self.vault
+                    .set(&t.origin, &user, &t.pass)
+                    .map(|()| Some("Password saved"))
+            }
+            "never" => self.vault.never(&t.origin).map(|()| None),
+            _ => Ok(None),
+        };
+        match r {
+            Ok(None) => {}
+            Ok(Some(done)) => self.notice = Some(done.into()),
+            Err(e) => self.notice = Some(e),
+        }
+        self.push_state();
+        self.notice = None;
+    }
+
+    /// The user clicked an empty login field. One login is filled in, several
+    /// are offered in our own UI, where the page cannot see them.
+    fn offer_logins(&mut self, idx: usize, origin: &str, user: &str) {
+        let known = self.vault.for_origin(origin);
+        let fits: Vec<u64> = known
+            .iter()
+            .filter(|l| user.is_empty() || l.user.eq_ignore_ascii_case(user))
+            .map(|l| l.id)
+            .collect();
+        match fits.as_slice() {
+            [] => {}
+            [only] => self.fill_password(idx, *only),
+            _ if idx == self.active => {
+                self.pw_pick = true;
+                self.push_state();
+                self.pw_pick = false;
+            }
+            _ => {}
+        }
+    }
+
+    fn fill_password(&mut self, idx: usize, login: u64) {
+        let (Some(login), Some(t)) = (self.vault.get(login), self.tabs.get(idx)) else {
+            return;
+        };
+        let (Some(wv), Some((origin, context))) = (&t.webview, &t.pw_page) else {
+            return;
+        };
+        // What the engine shows decides, not what a page says about itself.
+        let mut p = PWSTR::null();
+        let shown = unsafe { wv.Source(&mut p).is_ok().then(|| webview::take(p)) };
+        let shown = shown.and_then(|u| passwords::origin_of(&u));
+        if shown.as_ref() != Some(&login.origin) || *origin != login.origin {
+            return;
+        }
+        passwords::fill(wv, *context, login, |ok| {
+            if !ok {
+                with_app(|a| {
+                    a.notice = Some("There is no login field on this page".into());
+                    a.push_state();
+                    a.notice = None;
+                });
+            }
+        });
+        if let Some(c) = &t.controller {
+            unsafe {
+                let _ = c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+            }
+        }
+    }
+
+    fn add_password(&mut self, site: &str, user: &str, pass: &str) {
+        self.pw_error = match passwords::typed_origin(site) {
+            Some(_) if pass.is_empty() => Some("Type a password".into()),
+            Some(origin) => self.vault.set(&origin, user, pass).err(),
+            None => Some("Type the address of the site, like example.com".into()),
+        };
+        self.send_passwords();
+        self.push_state();
+    }
+
+    /// Fill the panel. Not part of the state, which is sent all the time.
+    fn send_passwords(&self) {
+        let Some(ch) = &self.chrome else { return };
+        let mut list = self.vault.list();
+        list["error"] = json!(self.pw_error);
+        list["unreadable"] = json!(self.vault.unreadable());
+        chrome::post(&ch.webview, &json!({ "passwords": list }).to_string());
+    }
+
+    /// Show or copy the wanted password, after Windows has confirmed the user.
+    fn reveal_password(&mut self) {
+        let fresh = |t: Instant| t.elapsed() < CONFIRMED_FOR;
+        if !self.pw_confirmed.is_some_and(fresh) {
+            self.in_background(|hwnd| PasswordEvent::Confirmed(passwords::confirm_user(hwnd)));
+            return;
+        }
+        let Some((id, copy)) = self.pw_wanted.take() else {
+            return;
+        };
+        let (Some(Login { pass, .. }), Some(ch)) = (self.vault.get(id), &self.chrome) else {
+            return;
+        };
+        if copy {
+            let ok = passwords::copy(self.hwnd, pass);
+            let text = if ok {
+                "Password copied"
+            } else {
+                "The password could not be copied"
+            };
+            self.notice = Some(text.into());
+            self.push_state();
+            self.notice = None;
+        } else {
+            let secret = json!({ "password": { "id": id, "text": pass } });
+            chrome::post(&ch.webview, &secret.to_string());
+        }
+    }
+
+    fn choose_password_file(&mut self) {
+        self.in_background(|hwnd| {
+            PasswordEvent::File(vpn::choose_file(
+                hwnd,
+                h!("Choose a password export"),
+                h!("Exported passwords (*.csv)"),
+                h!("*.csv"),
+            ))
+        });
+    }
+
+    /// Dialogs block, so they get their own thread. One at a time.
+    fn in_background(&mut self, f: impl FnOnce(HWND) -> PasswordEvent + Send + 'static) {
+        if std::mem::replace(&mut self.pw_busy, true) {
+            return;
+        }
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+            let event = f(hwnd);
+            *PASSWORD_EVENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(event);
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_PASSWORDS, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+
+    fn on_password_event(&mut self) {
+        self.pw_busy = false;
+        let event = PASSWORD_EVENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        match event {
+            Some(PasswordEvent::Confirmed(true)) => {
+                self.pw_confirmed = Some(Instant::now());
+                self.reveal_password();
+            }
+            Some(PasswordEvent::File(Some(path))) => {
+                let r = std::fs::read(&path)
+                    .map_err(|e| format!("Could not read the file: {e}"))
+                    .and_then(|d| self.vault.import(&String::from_utf8_lossy(&d)));
+                self.pw_error = match r {
+                    Ok((added, known)) => {
+                        let known = match known {
+                            0 => String::new(),
+                            n => format!(", {n} already here"),
+                        };
+                        self.notice = Some(format!(
+                            "{added} added{known}. Delete the CSV file now: anyone can read it"
+                        ));
+                        None
+                    }
+                    Err(e) => Some(e),
+                };
+                self.send_passwords();
+                self.push_state();
+                self.notice = None;
+            }
+            _ => self.pw_wanted = None,
+        }
     }
 
     /// Start the web engine again with the VPN proxy, which it only accepts at
@@ -3468,6 +3840,10 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             with_app(App::on_vpn_file);
             LRESULT(0)
         }
+        WM_PASSWORDS => {
+            with_app(App::on_password_event);
+            LRESULT(0)
+        }
         WM_RESTART_ENGINE => {
             start_engine_again("The VPN is ready");
             LRESULT(0)
@@ -3570,6 +3946,12 @@ fn run_shutdown(hwnd: HWND) {
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
+}
+
+fn watch_passwords(wv: &ICoreWebView2, id: u64) {
+    passwords::watch(wv, move |r, context| {
+        with_app(move |a| a.on_password_report(id, r, context));
+    });
 }
 
 #[cfg(test)]

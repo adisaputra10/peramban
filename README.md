@@ -57,6 +57,7 @@ yours: pages render with the platform engine, everything else is written here in
 | **Userscripts** | Drop a `.js` in `~/.local/share/rustchrome/extensions` or install from a URL. |
 | **Chrome extensions** | Windows only: install from the Chrome Web Store, a folder or a `.crx`. Needs a Standard Session; no automatic updates. |
 | **VPN panel** | Windows only: a built-in OpenVPN client for `.ovpn` and Pritunl profiles. Needs no other program and no administrator rights; only the browser uses the VPN. |
+| **Password manager** | Windows only: saves logins after you sign in and fills them when you click a login field. Encrypted for your Windows account, never sent anywhere. Imports CSV files from Chrome, Edge, Firefox and Bitwarden. |
 
 ---
 

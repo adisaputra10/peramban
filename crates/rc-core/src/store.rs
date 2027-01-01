@@ -12,7 +12,7 @@ use crate::{data_dir, SEARCH_ENGINES};
 
 /// Write through a temp file. The data is flushed before the rename, otherwise
 /// a power cut can leave an empty file under the real name.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
     let mut f = std::fs::File::create(&tmp)?;
@@ -78,6 +78,8 @@ pub struct Prefs {
     /// reads as off, so upgrading does not restyle anyone's window.
     #[serde(default)]
     pub tabs_in_titlebar: bool,
+    /// Offer to save the passwords typed into pages (Windows shell only).
+    pub offer_passwords: bool,
 }
 
 impl Default for Prefs {
@@ -100,6 +102,7 @@ impl Default for Prefs {
             block_ads: false,
             block_trackers: true,
             tabs_in_titlebar: true,
+            offer_passwords: true,
         }
     }
 }
@@ -199,6 +202,7 @@ impl Prefs {
             "block_ads" => self.block_ads,
             "block_trackers" => self.block_trackers,
             "tabs_in_titlebar" => self.tabs_in_titlebar,
+            "offer_passwords" => self.offer_passwords,
             "theme" => self.is_dark(),
             _ => return None,
         })
@@ -240,6 +244,9 @@ impl Prefs {
             }
             "tabs_in_titlebar" => {
                 self.tabs_in_titlebar = value.as_bool().unwrap_or(self.tabs_in_titlebar)
+            }
+            "offer_passwords" => {
+                self.offer_passwords = value.as_bool().unwrap_or(self.offer_passwords)
             }
             "engine" => {
                 if let Some(id) = value.as_str() {

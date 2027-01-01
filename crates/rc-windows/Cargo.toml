@@ -1,6 +1,6 @@
 [package]
 name = "rustchrome-win"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 license = "MIT"
 description = "Peramban Web for Windows — Win32 shell over Microsoft Edge WebView2."
@@ -18,6 +18,7 @@ serde_json = "1"
 sha2 = "0.11.3"
 webview2-com = "0.39"
 windows = { version = "0.62", features = [
+    "Security_Credentials_UI",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -28,15 +29,19 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_Urlmon",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Threading",
+    "Win32_System_WinRT",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-future = "0.3"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [build-dependencies]

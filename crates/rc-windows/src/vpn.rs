@@ -15,6 +15,7 @@ use std::sync::Arc;
 use rc_ovpn::{Config, Engine, Phase};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, LocalFree, HLOCAL, HWND, LPARAM, WPARAM};
 use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -248,13 +249,13 @@ fn tar_files(mut d: &[u8]) -> Vec<(String, Vec<u8>)> {
 }
 
 /// Encrypt for the current Windows user.
-fn protect(data: &[u8]) -> Option<Vec<u8>> {
+pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
     crypt(data, |i, o| unsafe {
         CryptProtectData(i, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, o)
     })
 }
 
-fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
+pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     crypt(data, |i, o| unsafe {
         CryptUnprotectData(i, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, o)
     })
@@ -375,10 +376,14 @@ fn descends_from_us(mut pid: u32) -> bool {
     false
 }
 
-/// Let the user pick a profile file. `None` when they cancel.
+/// Let the user pick a file of one kind, like `*.ovpn;*.tar`. `None` when they cancel.
 /// Blocks until then: call it from its own thread.
-pub fn choose_file(owner: HWND) -> Option<String> {
-    use windows::core::w;
+pub fn choose_file(
+    owner: HWND,
+    title: &HSTRING,
+    kind: &HSTRING,
+    files: &HSTRING,
+) -> Option<String> {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
@@ -387,25 +392,27 @@ pub fn choose_file(owner: HWND) -> Option<String> {
     use windows::Win32::UI::Shell::{
         FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH,
     };
-    unsafe fn pick(owner: HWND) -> windows::core::Result<String> {
-        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        d.SetTitle(w!("Choose a VPN profile"))?;
-        d.SetFileTypes(&[COMDLG_FILTERSPEC {
-            pszName: w!("VPN profiles (*.ovpn, *.conf, *.tar)"),
-            pszSpec: w!("*.ovpn;*.conf;*.tar"),
-        }])?;
-        d.SetOptions(d.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
-        d.Show(Some(owner))?;
-        let name = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-        let path = name.to_string().unwrap_or_default();
-        CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
-        Ok(path)
-    }
+    let pick = || -> windows::core::Result<String> {
+        unsafe {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            d.SetTitle(title)?;
+            d.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: PCWSTR(kind.as_ptr()),
+                pszSpec: PCWSTR(files.as_ptr()),
+            }])?;
+            d.SetOptions(d.GetOptions()? | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+            d.Show(Some(owner))?;
+            let name = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = name.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(name.0 as *const core::ffi::c_void));
+            Ok(path)
+        }
+    };
     unsafe {
         if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
             return None;
         }
-        let path = pick(owner).ok().filter(|p| !p.is_empty());
+        let path = pick().ok().filter(|p| !p.is_empty());
         CoUninitialize();
         path
     }

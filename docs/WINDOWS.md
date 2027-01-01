@@ -101,7 +101,8 @@ site data never touch disk and a crash cannot leak a session. On top of that:
 * all permission requests denied (12 kinds: microphone, camera, geolocation,
   notifications, sensors, clipboard read, autofill downloads, file read/write,
   autoplay, MIDI, window placement, unknown);
-* general autofill and password saving disabled;
+* the engine's own autofill and password saving disabled (the password manager
+  is ours, see `crates/rc-windows/src/passwords.rs`);
 * anti-fingerprinting: Chromium UA override (not a Firefox string — an
   engine/UA mismatch is a fingerprint by itself), pinned screen size, DPR, core
   count, memory, language, UTC clock (Strict), canvas readback noise, WebGL context denied

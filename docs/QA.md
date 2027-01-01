@@ -167,7 +167,13 @@ Artifacts: `rustchrome-windows-arm64` (portable zip + SHA-256), `qa-windows-arm6
   one-time codes, key renewal, loss of the server and a wrong server certificate.
   `cargo run -p rc-ovpn --example connect -- profile.ovpn [code]` tries a profile
   without the browser.
-* No password manager, no autofill, no sync, no accounts, no telemetry.
+* Password manager: Windows only. Checked with local pages: saving after a
+  sign-in with and without a page load, refused passwords, updates, two-page
+  sign-ins, several logins, other origins, frames, clicks made by scripts,
+  incognito tabs, CSV import. It does not fill login forms inside frames, has no
+  export or sync, and asks for Windows Hello before showing a password only on
+  computers where that is set up.
+* No address or card autofill, no sync, no accounts, no telemetry.
 * Ad and tracker blocking is partial on both engines, with no blocked-request
   count shown because neither exposes one. Windows uses WebView2
   `WebResourceRequested` (request-level) plus tracking prevention; WebKitGTK 4.1

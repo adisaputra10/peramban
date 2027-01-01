@@ -888,7 +888,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rc-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "rc-ovpn"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "aes",
  "ctr",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "rustchrome"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "gtk",
  "rc-core",
@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "rustchrome-win"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "embed-resource",
  "rc-core",
@@ -957,6 +957,7 @@ dependencies = [
  "sha2",
  "webview2-com",
  "windows",
+ "windows-future",
  "zip",
 ]
 

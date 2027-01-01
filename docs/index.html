@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Peramban Web</title>
-<meta name="description" content="Browser ringan untuk Windows dan Linux, dibuat dengan Rust. Ada tracker blocker, ad blocker, extension Chrome, dan VPN.">
+<meta name="description" content="Browser ringan untuk Windows dan Linux, dibuat dengan Rust. Ada tracker blocker, ad blocker, extension Chrome, VPN, dan password manager.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>
   /* No web fonts or trackers: the page loads nothing from third parties. */
@@ -124,6 +124,7 @@
     <div><h3>Tampilan mirip Chrome</h3><p>Ada tab, address bar, bookmark, find in page, tab search, dan 6 pilihan theme.</p></div>
     <div><h3>Extension Chrome (Windows)</h3><p>Install langsung dari Chrome Web Store. Permission yang diminta ditampilkan dulu sebelum di&#8209;install.</p></div>
     <div><h3>VPN (Windows)</h3><p>Connect ke OpenVPN atau Pritunl pakai file .ovpn, tanpa install aplikasi lain. VPN hanya berlaku di Peramban Web, tidak untuk aplikasi lain.</p></div>
+    <div><h3>Password manager (Windows)</h3><p>Simpan password setelah login, lalu klik kolom login untuk mengisinya lagi. Password dienkripsi dan hanya disimpan di komputer Anda. Bisa import dari Chrome.</p></div>
     <div><h3>Userscript</h3><p>Tambahkan file <code>.js</code> sendiri untuk mengubah tampilan atau fungsi website.</p></div>
   </div>
 </div></section>
@@ -135,7 +136,7 @@
   </div>
   <ul>
     <li>Extension Chrome hanya bisa di Windows dan belum bisa auto-update. Kalau pakai extension, cookie dan login tetap tersimpan setelah browser ditutup.</li>
-    <li>Belum ada password manager.</li>
+    <li>Password manager hanya ada di Windows. Belum bisa sync atau export.</li>
     <li>Tidak bisa sync dengan akun Google.</li>
     <li>Notifikasi dari tab yang sedang sleep, misalnya web chat, bisa telat masuk.</li>
     <li>Saat automated test, video YouTube kadang gagal play. Penyebabnya belum ketemu.</li>
