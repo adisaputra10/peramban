@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Peramban Web</title>
-<meta name="description" content="Peramban kecil berbasis Rust untuk Windows dan Linux, dengan pemblokir pelacak bawaan dan tab yang tidur otomatis.">
+<meta name="description" content="Browser ringan untuk Windows dan Linux, dibuat dengan Rust. Ada tracker blocker, ad blocker, extension Chrome, dan VPN.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <style>
   /* No web fonts or trackers: the page loads nothing from third parties. */
@@ -66,116 +66,115 @@
 <body>
 <nav>
   <a class="brand" href="#top"><img src="icon.svg" width="30" height="30" alt="">Peramban Web</a>
-  <a href="#ukuran">Pengukuran</a><a href="#fitur">Fitur</a><a href="#batasan">Batasan</a><a href="#pasang">Cara memasang</a>
+  <a href="#ukuran">Benchmark</a><a href="#fitur">Fitur</a><a href="#batasan">Kekurangan</a><a href="#pasang">Cara install</a>
   <a href="https://github.com/adisaputra10/peramban">GitHub</a>
 </nav>
 
 <header class="band hero" id="top"><div class="in cols">
   <div>
-    <h1>Sepuluh tab terbuka, RAM 65% lebih kecil dari Chrome</h1>
-    <p>Peramban Web adalah peramban kecil berbasis Rust untuk Windows dan Linux. Pelacak diblokir sejak awal, iklan bisa ikut diblokir lewat satu setelan, dan tab yang tidak dipakai ditidurkan otomatis.</p>
-    <div class="btns"><a class="btn big" id="dl" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi">Unduh untuk Windows</a><a class="btn alt big" id="dl2" href="#linux">Unduh untuk Linux</a></div>
-    <p class="note" id="dlnote" style="margin-top:12px">Gratis, 1,6 MB, untuk Windows 10 dan 11. <a href="#pasang">Cara memasang</a></p>
+    <h1>Buka 10 tab, RAM 65% lebih hemat dari Chrome</h1>
+    <p>Peramban Web adalah browser ringan untuk Windows dan Linux, dibuat dengan Rust. Tracker langsung diblokir, ad blocker tinggal dinyalakan di Settings, dan di Windows tab yang tidak dipakai otomatis di&#8209;sleep.</p>
+    <div class="btns"><a class="btn big" id="dl" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi">Download untuk Windows</a><a class="btn alt big" id="dl2" href="#linux">Download untuk Linux</a></div>
+    <p class="note" id="dlnote" style="margin-top:12px">Gratis, 1,6 MB, untuk Windows 10 dan 11. <a href="#pasang">Cara install</a></p>
   </div>
   <figure>
-    <figcaption>RAM yang dipakai, dalam MB</figcaption>
+    <figcaption>Pemakaian RAM (MB)</figcaption>
     <div class="pair"><span>10 tab</span>
       <div class="bar"><i style="width:68%"></i>2.628 <b>Chrome</b></div>
       <div class="bar rc"><i style="width:23.6%"></i>912 <b>Peramban Web</b></div></div>
     <div class="pair"><span>1 tab (detik.com)</span>
       <div class="bar"><i style="width:26.8%"></i>1.036 <b>Chrome</b></div>
       <div class="bar rc"><i style="width:10.3%"></i>399 <b>Peramban Web</b></div></div>
-    <p class="note">Rata-rata 3 putaran di satu laptop Windows 11, profil kosong. Keduanya memakai setelan bawaan; Chrome tanpa pemblokir apa pun.</p>
+    <p class="note">Rata-rata dari 3 kali test di satu laptop Windows 11 dengan profile kosong dan setting default. Chrome dites tanpa ad blocker.</p>
   </figure>
 </div></header>
 
 <section class="band panel" id="ukuran"><div class="in cols" style="align-items:start">
   <div>
-    <h2>Hemat di banyak tab, setara di YouTube</h2>
+    <h2>Hemat saat banyak tab, hampir sama saat buka YouTube</h2>
     <table>
-      <thead><tr><th>Ukuran</th><th>Chrome</th><th>Peramban Web</th></tr></thead>
+      <thead><tr><th>Yang diukur</th><th>Chrome</th><th>Peramban Web</th></tr></thead>
       <tbody>
-        <tr><td>Memori dipesan, 10 tab</td><td>3.206 MB</td><td>1.710 MB</td></tr>
-        <tr><td>CPU saat diam, 10 tab</td><td>15%</td><td>3,6%</td></tr>
-        <tr><td>Jumlah proses, 10 tab</td><td>61</td><td>23</td></tr>
+        <tr><td>Commit memory, 10 tab</td><td>3.206 MB</td><td>1.710 MB</td></tr>
+        <tr><td>CPU saat idle, 10 tab</td><td>15%</td><td>3,6%</td></tr>
+        <tr><td>Jumlah process, 10 tab</td><td>61</td><td>23</td></tr>
         <tr><td>RAM, satu video YouTube</td><td>718 MB</td><td>745 MB</td></tr>
       </tbody>
     </table>
-    <p class="note" style="margin-top:12px">CPU dihitung dari satu core. Angka YouTube adalah rata-rata 2 putaran pada 720p.</p>
+    <p class="note" style="margin-top:12px">CPU dihitung terhadap satu core. Angka YouTube adalah rata-rata dari 2 kali test di 720p.</p>
   </div>
   <div>
-    <h3>Cara membaca angka ini</h3>
+    <h3>Catatan soal angka ini</h3>
     <ul>
-      <li>Di Windows, mesin halamannya sama-sama Chromium (lewat WebView2). Selisihnya kemungkinan besar berasal dari pemblokir pelacak dan tab yang ditidurkan.</li>
-      <li>Lima dari sepuluh situs uji adalah situs berita. Di situs tanpa iklan, selisihnya akan lebih kecil.</li>
-      <li>Sebagian memori tab yang tidur dipindahkan keluar dari RAM. Selisih memori yang dipesan, 47%, adalah patokan yang lebih hati-hati.</li>
+      <li>Di Windows, engine-nya sama-sama Chromium (lewat WebView2). Bedanya kemungkinan besar karena tracker diblokir dan tab yang tidak dipakai di&#8209;sleep.</li>
+      <li>Lima dari sepuluh website yang dites adalah website berita. Di website tanpa iklan, bedanya akan lebih kecil.</li>
+      <li>Sebagian memory dari tab yang sleep dipindahkan keluar dari RAM. Kalau dihitung dari commit memory, hematnya 47%.</li>
     </ul>
-    <p style="margin-top:14px"><a href="https://github.com/adisaputra10/peramban/blob/main/docs/PERFORMANCE.md">Metode pengukuran lengkap</a></p>
+    <p style="margin-top:14px"><a href="https://github.com/adisaputra10/peramban/blob/main/docs/PERFORMANCE.md">Detail cara test</a></p>
   </div>
 </div></section>
 
 <section class="band" id="fitur"><div class="in">
-  <h2>Yang sudah ada di dalamnya</h2>
+  <h2>Fitur</h2>
   <div class="feat">
-    <div><h3>Pemblokir pelacak dan iklan</h3><p>Pelacak diblokir sejak awal. Pemblokir iklan tinggal dinyalakan di setelan, dan keduanya bisa dimatikan per situs.</p></div>
-    <div><h3>Tab yang tidur</h3><p>Di Windows, tab latar belakang ditidurkan. Tab yang memutar suara tetap berjalan.</p></div>
-    <div><h3>Sesi pribadi</h3><p>Secara bawaan, cookie dan data situs dihapus saat peramban ditutup. Tidak ada berkas riwayat.</p></div>
-    <div><h3>Tanpa telemetri</h3><p>Tidak ada analitik, akun, atau laporan otomatis ke server kami.</p></div>
-    <div><h3>Tampilan yang akrab</h3><p>Tab, kolom alamat, bookmark, cari di halaman, pencarian tab, dan enam tema.</p></div>
-    <div><h3>Ekstensi Chrome (Windows)</h3><p>Pasang dari Chrome Web Store. Izin yang diminta ekstensi ditampilkan sebelum dipasang.</p></div>
-    <div><h3>Panel VPN (Windows)</h3><p>Sambungkan profil OpenVPN atau Pritunl (.ovpn) langsung dari peramban, tanpa memasang program lain. VPN hanya berlaku untuk Peramban Web.</p></div>
-    <div><h3>Userscript</h3><p>Tambahkan berkas <code>.js</code> sendiri untuk mengubah halaman web.</p></div>
+    <div><h3>Tracker blocker dan ad blocker</h3><p>Tracker blocker sudah aktif dari awal. Ad blocker bisa dinyalakan di Settings. Keduanya bisa dimatikan untuk website tertentu.</p></div>
+    <div><h3>Sleeping tabs</h3><p>Di Windows, tab di background otomatis di&#8209;sleep supaya hemat RAM. Tab yang sedang memutar audio tetap jalan.</p></div>
+    <div><h3>Private session</h3><p>Secara default, cookie dan data website dihapus saat browser ditutup. History tidak disimpan.</p></div>
+    <div><h3>Tanpa telemetry</h3><p>Tidak ada analytics, tidak perlu akun, dan tidak ada data yang dikirim ke server kami.</p></div>
+    <div><h3>Tampilan mirip Chrome</h3><p>Ada tab, address bar, bookmark, find in page, tab search, dan 6 pilihan theme.</p></div>
+    <div><h3>Extension Chrome (Windows)</h3><p>Install langsung dari Chrome Web Store. Permission yang diminta ditampilkan dulu sebelum di&#8209;install.</p></div>
+    <div><h3>VPN (Windows)</h3><p>Connect ke OpenVPN atau Pritunl pakai file .ovpn, tanpa install aplikasi lain. VPN hanya berlaku di Peramban Web, tidak untuk aplikasi lain.</p></div>
+    <div><h3>Userscript</h3><p>Tambahkan file <code>.js</code> sendiri untuk mengubah tampilan atau fungsi website.</p></div>
   </div>
 </div></section>
 
 <section class="band panel" id="batasan"><div class="in cols" style="align-items:start">
   <div>
-    <h2>Yang perlu Anda tahu sebelum pindah</h2>
-    <p>Peramban Web masih muda. Simpan peramban lama Anda untuk hal-hal di daftar ini.</p>
+    <h2>Kekurangan saat ini</h2>
+    <p>Peramban Web masih baru. Sebaiknya browser lama Anda jangan di&#8209;uninstall dulu.</p>
   </div>
   <ul>
-    <li>Ekstensi Chrome hanya ada di Windows, tidak diperbarui otomatis, dan membuat cookie serta login tetap tersimpan setelah peramban ditutup.</li>
-    <li>Belum ada pengelola kata sandi bawaan.</li>
-    <li>Tidak ada sinkronisasi akun Google.</li>
-    <li>Halaman di tab yang tidur, misalnya obrolan web, bisa terlambat memberi notifikasi.</li>
-    <li>Dalam uji otomatis, video YouTube kadang gagal mulai. Penyebabnya belum dipastikan.</li>
-    <li>Perbaikan terbaru untuk Linux sudah lolos pemeriksaan kode, tetapi belum dicoba langsung di Linux.</li>
-    <li>Perlindungan privasinya bukan anonimitas: alamat IP Anda tetap terlihat.</li>
+    <li>Extension Chrome hanya bisa di Windows dan belum bisa auto-update. Kalau pakai extension, cookie dan login tetap tersimpan setelah browser ditutup.</li>
+    <li>Belum ada password manager.</li>
+    <li>Tidak bisa sync dengan akun Google.</li>
+    <li>Notifikasi dari tab yang sedang sleep, misalnya web chat, bisa telat masuk.</li>
+    <li>Saat automated test, video YouTube kadang gagal play. Penyebabnya belum ketemu.</li>
+    <li>Versi Linux baru lolos automated test, belum dicoba untuk pemakaian sehari-hari.</li>
+    <li>Tracker blocker tidak menyembunyikan IP address Anda.</li>
   </ul>
 </div></section>
 
 <section class="band deep" id="pasang"><div class="in">
-  <h2>Cara memasang</h2>
+  <h2>Cara install</h2>
   <div class="cols" style="align-items:start">
   <div id="windows">
     <h3>Windows 10 dan 11</h3>
     <ol>
-      <li>Klik tombol di bawah untuk mengunduh installer.</li>
-      <li>Buka berkas <b>PerambanWeb.msi</b> di folder Downloads.</li>
-      <li>Kalau muncul layar biru "Windows protected your PC", klik <b>More info</b>, lalu <b>Run anyway</b>. Ini muncul karena installer belum ditandatangani secara digital.</li>
-      <li>Tunggu beberapa detik. Peramban Web terbuka sendiri dan ada di Start menu.</li>
+      <li>Klik tombol di bawah untuk download installer.</li>
+      <li>Buka file <b>PerambanWeb.msi</b> di folder Downloads.</li>
+      <li>Kalau muncul "Windows protected your PC", klik <b>More info</b>, lalu <b>Run anyway</b>. Pesan ini muncul karena installer belum punya digital signature.</li>
+      <li>Tunggu beberapa detik sampai Peramban Web terbuka. Shortcut-nya ada di Start menu.</li>
     </ol>
-    <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi">Unduh untuk Windows</a></p>
+    <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi">Download untuk Windows</a></p>
   </div>
   <div id="linux">
     <h3>Ubuntu dan Debian</h3>
     <ol>
-      <li>Klik tombol di bawah untuk mengunduh berkas <b>.deb</b>.</li>
-      <li>Klik kanan berkasnya, lalu buka dengan App Center atau Software Install.</li>
-      <li>Klik <b>Install</b> dan masukkan kata sandi komputer Anda.</li>
+      <li>Klik tombol di bawah untuk download file <b>.deb</b>.</li>
+      <li>Klik kanan file-nya, lalu buka dengan App Center atau Software Install.</li>
+      <li>Klik <b>Install</b> dan masukkan password komputer Anda.</li>
     </ol>
-    <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-amd64.deb">Unduh .deb</a></p>
-    <p class="note">Untuk Ubuntu 22.04+ dan Debian 12+. Komputer ARM: <a href="https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-arm64.deb">unduh .deb ARM64</a>.</p>
-    <h3 style="margin-top:24px">Fedora, Arch, atau lewat terminal</h3>
+    <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-amd64.deb">Download .deb</a></p>
+    <p class="note">Untuk Ubuntu 22.04+ dan Debian 12+. Komputer ARM: <a href="https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-arm64.deb">download .deb ARM64</a>.</p>
+    <h3 style="margin-top:24px">Fedora, Arch, atau lewat Terminal</h3>
     <pre tabindex="0">curl -fsSL https://adisaputra10.github.io/peramban/install.sh | bash</pre>
   </div>
   </div>
-  <p class="note" style="margin-top:20px">Bookmark dan setelan tetap tersimpan saat aplikasi diperbarui atau dihapus. <a href="https://github.com/adisaputra10/peramban/blob/main/docs/SETUP.md">Cara menghapus dan membangun dari kode sumber</a></p>
+  <p class="note" style="margin-top:20px">Bookmark dan setting tidak hilang saat aplikasi di&#8209;update atau di&#8209;uninstall. <a href="https://github.com/adisaputra10/peramban/blob/main/docs/SETUP.md">Cara uninstall dan build dari source code</a></p>
 </div></section>
 
 <footer class="band"><div class="in">
-  <p>Repo ini adalah turunan dari <a href="https://github.com/RustChrome/RustChrome">RustChrome/RustChrome</a>, karya para kontributor RustChrome, dengan perbaikan kestabilan tambahan. <a href="https://github.com/adisaputra10/peramban/blob/main/LICENSE">Lisensi MIT</a>.</p>
-  <p>Proyek ini tidak berafiliasi dengan Google. Chrome adalah merek dagang Google LLC.</p>
+  <p>Peramban Web tidak terafiliasi dengan Google. Chrome adalah trademark milik Google LLC.</p>
 </div></footer>
 <script>
   // Put the visitor's own system first. Without JavaScript both buttons still work.
@@ -185,8 +184,8 @@
     if (/Android|iPhone|iPad|Macintosh/.test(ua)) {
       note('Peramban Web hanya untuk komputer Windows dan Linux. Buka halaman ini di komputer Anda. ');
     } else if (/Linux/.test(ua)) {
-      q('dl').textContent = 'Unduh untuk Linux (.deb)'; q('dl').href = 'https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-amd64.deb';
-      q('dl2').textContent = 'Unduh untuk Windows'; q('dl2').href = 'https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi';
+      q('dl').textContent = 'Download untuk Linux (.deb)'; q('dl').href = 'https://github.com/adisaputra10/peramban/releases/latest/download/peramban-web-linux-amd64.deb';
+      q('dl2').textContent = 'Download untuk Windows'; q('dl2').href = 'https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi';
       note('Gratis, 0,5 MB, untuk Ubuntu 22.04+ dan Debian 12+. Fedora, Arch, atau ARM: ');
     }
   }
