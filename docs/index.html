@@ -34,6 +34,7 @@
   .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(28px, 5vw, 64px); align-items: center; }
   .btns { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
   .btn { background: var(--deep); color: #fff; padding: 11px 20px; border-radius: 4px; font-weight: 700; text-decoration: none; }
+  .deep .btn.light { background: #fff; color: #0b4f57; display: inline-block; }
   .btn.alt { background: none; color: inherit; box-shadow: inset 0 0 0 2px currentColor; }
   figure { margin: 0; }
   figcaption, .note { font-size: 15px; }
@@ -53,7 +54,7 @@
   .feat { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 30px 44px; margin-top: 28px; }
   .feat p { margin: 0; }
   .deep { background: var(--deep); color: #fff; } .deep a { color: #fff; }
-  pre { background: #06343a; color: #fff; padding: 16px; margin: 0 0 16px; overflow-x: auto; border-radius: 4px;
+  pre { background: #06343a; color: #fff; padding: 16px; margin: 0 0 16px; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 4px;
     font: 15px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace; }
   footer p { max-width: 80ch; font-size: 15px; }
   @media (max-width: 760px) { .cols, .feat { grid-template-columns: minmax(0, 1fr); } }
@@ -71,7 +72,7 @@
   <div>
     <h1>Sepuluh tab terbuka, RAM 65% lebih kecil dari Chrome</h1>
     <p>Peramban Web adalah peramban kecil berbasis Rust untuk Windows dan Linux. Pelacak diblokir sejak awal, iklan bisa ikut diblokir lewat satu setelan, dan tab yang tidak dipakai ditidurkan otomatis.</p>
-    <div class="btns"><a class="btn" href="#pasang">Cara memasang</a><a class="btn alt" href="https://github.com/adisaputra10/peramban">Lihat kode sumber</a></div>
+    <div class="btns"><a class="btn" href="#pasang">Pasang sekarang</a><a class="btn alt" href="https://github.com/adisaputra10/peramban">Lihat kode sumber</a></div>
   </div>
   <figure>
     <figcaption>RAM yang dipakai, dalam MB</figcaption>
@@ -137,25 +138,23 @@
   </ul>
 </div></section>
 
-<section class="band deep" id="pasang"><div class="in cols" style="align-items:start">
+<section class="band deep" id="pasang"><div class="in">
+  <h2>Pasang Peramban Web</h2>
+  <div class="cols" style="align-items:start">
   <div>
-    <h2>Pasang dari kode sumber</h2>
-    <p>Versi siap unduh belum tersedia di repo ini. Untuk sekarang, Anda perlu <a href="https://rustup.rs">Rust</a> dan Git.</p>
-    <p>Windows 10/11 juga memerlukan WebView2 Runtime (sudah ada di Windows 11) dan C++ Build Tools. Linux memerlukan GTK 3 dan WebKitGTK 4.1.</p>
-    <p><a href="https://github.com/adisaputra10/peramban/blob/main/docs/WINDOWS.md">Panduan Windows</a></p>
+    <h3>Windows 10 dan 11</h3>
+    <p>Unduh, buka, lalu klik Install. Tidak perlu hak administrator, dan satu berkas ini cocok untuk x64 maupun ARM64.</p>
+    <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe">Unduh untuk Windows</a></p>
+    <p class="note">Installer belum ditandatangani secara digital, jadi Windows bisa menampilkan peringatan. Pilih <b>More info</b>, lalu <b>Run anyway</b>.</p>
   </div>
   <div>
-    <h3>Windows</h3>
-    <pre tabindex="0">git clone https://github.com/adisaputra10/peramban
-cd peramban
-cargo build --release -p rustchrome-win
-.\target\release\rustchrome.exe</pre>
     <h3>Linux</h3>
-    <pre tabindex="0">git clone https://github.com/adisaputra10/peramban
-cd peramban
-cargo build --release
-./target/release/rustchrome</pre>
+    <p>Jalankan perintah ini di terminal. Berlaku untuk Ubuntu 22.04+, Debian 12+, Fedora, dan Arch, di x86_64 maupun ARM64.</p>
+    <pre tabindex="0">curl -fsSL https://adisaputra10.github.io/peramban/install.sh | bash</pre>
+    <p class="note">Anda akan diminta kata sandi <code>sudo</code> untuk memasang paket sistem. Pengguna Ubuntu dan Debian juga bisa <a href="https://github.com/adisaputra10/peramban/releases/latest">mengunduh berkas .deb</a>.</p>
   </div>
+  </div>
+  <p class="note" style="margin-top:20px">Bookmark dan setelan tetap tersimpan saat aplikasi diperbarui atau dihapus. <a href="https://github.com/adisaputra10/peramban/blob/main/docs/SETUP.md">Cara menghapus dan membangun dari kode sumber</a></p>
 </div></section>
 
 <footer class="band"><div class="in">
