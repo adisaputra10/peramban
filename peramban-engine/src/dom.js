@@ -163,6 +163,8 @@ function fire(target, ev, plain) {
   ev.eventPhase = 0; ev.currentTarget = null;
   return !ev.defaultPrevented;
 }
+/// Whole numbers, as everywhere else, though a dense screen has parts of pixels.
+const windowSize = () => [...$.view()].map(Math.round);
 const send = (t, type, o, C = Event) => { const e = new C(type, o); e.isTrusted = true; return fire(t, e); };
 
 const handlers = names => { const o = {}; for (const n of names) Object.defineProperty(o, "on" + n, { configurable: true, enumerable: true,
@@ -328,7 +330,7 @@ function arrived(n) {
   if (n.nodeType !== 1) { const p = n.parentNode; if (n.nodeType === 3 && p instanceof HTMLScriptElement) startScript(p); return; }
   if (registry.size) for (const i of $.special(n[I], "custom")) { const e = wrap(i); upgrade(e); if (e[CE] && e.isConnected && e.connectedCallback) call(e.connectedCallback, e); }
   for (const i of $.special(n[I], "script")) startScript(wrap(i));
-  for (const i of $.special(n[I], "link")) { const e = wrap(i); if (/\bstylesheet\b/i.test(e.rel) && e.href) $.sheet(e.href); else if (/preload|prefetch/i.test(e.rel)) setTimeout(() => send(e, "load"), 0); }
+  for (const i of $.special(n[I], "link")) { const e = wrap(i); if (/\bstylesheet\b/i.test(e.rel) && e.href) linkSheet(e); else if (/preload|prefetch/i.test(e.rel)) setTimeout(() => send(e, "load"), 0); }
 }
 
 class CharacterData extends Node {
@@ -521,11 +523,11 @@ class Element extends Node {
     return new DOMRect(r[0] - s[0], r[1] - s[1], r[2], r[3]);
   }
   getClientRects() { const r = $.rect(this[I]); return r ? [this.getBoundingClientRect()] : []; }
-  get clientWidth() { return this === document.documentElement ? $.view()[0] : Math.round(size(this)[2] - edges(this, "left") - edges(this, "right")); }
-  get clientHeight() { return this === document.documentElement ? $.view()[1] : Math.round(size(this)[3] - edges(this, "top") - edges(this, "bottom")); }
+  get clientWidth() { return this === document.documentElement ? windowSize()[0] : Math.round(size(this)[2] - edges(this, "left") - edges(this, "right")); }
+  get clientHeight() { return this === document.documentElement ? windowSize()[1] : Math.round(size(this)[3] - edges(this, "top") - edges(this, "bottom")); }
   get clientTop() { return edges(this, "top"); } get clientLeft() { return edges(this, "left"); }
-  get scrollWidth() { return this === document.documentElement || this === document.body ? $.pageSize()[0] : this.clientWidth; }
-  get scrollHeight() { return this === document.documentElement || this === document.body ? $.pageSize()[1] : this.clientHeight; }
+  get scrollWidth() { return this === document.documentElement || this === document.body ? Math.round($.pageSize()[0]) : this.clientWidth; }
+  get scrollHeight() { return this === document.documentElement || this === document.body ? Math.round($.pageSize()[1]) : this.clientHeight; }
   get scrollTop() { return this === document.documentElement ? scrollPos()[1] : 0; } set scrollTop(v) { if (this === document.documentElement || this === document.body) $.scroll(scrollPos()[0], Number(v) || 0); }
   get scrollLeft() { return this === document.documentElement ? scrollPos()[0] : 0; } set scrollLeft(v) {}
   scrollIntoView(o) { const r = size(this); if (r[4]) return; const h = $.view()[1]; const where = typeof o === "object" && o ? o.block : o === false ? "end" : "start"; $.scroll(scrollPos()[0], where === "center" ? r[1] - (h - r[3]) / 2 : where === "end" ? r[1] + r[3] - h : r[1]); }
@@ -604,7 +606,9 @@ for (const C of [HTMLAnchorElement, HTMLAreaElement]) {
 props(HTMLAnchorElement, { get text() { return this.textContent; }, set text(v) { this.textContent = v; } });
 const HTMLLinkElement = element("HTMLLinkElement", "link");
 props(HTMLLinkElement, link("href"), text("rel"), text("media"), text("type"), text("as"), text("crossOrigin"), text("integrity"), flag("disabled"), { get relList() { const l = new DOMTokenList(this, "rel"); return new Proxy(l, { get: (t, k) => k === "supports" ? v => ["stylesheet", "preload", "modulepreload"].includes(v) : t[k] }); }, get sheet() { return sheetOf(this); } });
-def(HTMLLinkElement.prototype, { [REACT](n) { if (n === "href" && this.isConnected && /\bstylesheet\b/i.test(this.rel)) $.sheet(this.href); } });
+def(HTMLLinkElement.prototype, { [REACT](n) { if (n === "href" && this.isConnected && /\bstylesheet\b/i.test(this.rel)) linkSheet(this); } });
+/// One that is there already will not be loaded again, but scripts wait for it.
+function linkSheet(e) { if ($.sheet(e.href)) setTimeout(() => send(e, "load"), 0); }
 const HTMLMetaElement = element("HTMLMetaElement", "meta"); props(HTMLMetaElement, text("name"), text("content"), text("httpEquiv", "http-equiv"), text("charset"));
 element("HTMLBaseElement", "base"); props(global.HTMLBaseElement, link("href"));
 const HTMLStyleElement = element("HTMLStyleElement", "style"); props(HTMLStyleElement, text("media"), text("type"), { get sheet() { return sheetOf(this); }, disabled: false });
@@ -1639,7 +1643,7 @@ function getComputedStyle(e, pseudo) {
   const id = idOf(e), get = k => pseudo && /^::?(before|after)/.test(pseudo) ? "" : $.css(id, k);
   return new Proxy(Object.create(CSSStyleDeclaration.prototype), { get: (t, k) => typeof k !== "string" ? k === Symbol.iterator ? () => COMPUTED[Symbol.iterator]() : undefined : k === "getPropertyValue" ? p => get(str(p).toLowerCase()) : k === "getPropertyPriority" ? () => "" : k === "length" ? COMPUTED.length : /^\d+$/.test(k) ? COMPUTED[k] : get(dash(k)), has: () => true, set: () => true });
 }
-const screen = { get width() { return Math.max(1280, $.view()[0]); }, get height() { return Math.max(720, $.view()[1]); }, get availWidth() { return this.width; }, get availHeight() { return this.height; }, colorDepth: 24, pixelDepth: 24, orientation: Object.assign(new EventTarget(), { type: "landscape-primary", angle: 0 }) };
+const screen = { get width() { return Math.max(1280, windowSize()[0]); }, get height() { return Math.max(720, windowSize()[1]); }, get availWidth() { return this.width; }, get availHeight() { return this.height; }, colorDepth: 24, pixelDepth: 24, orientation: Object.assign(new EventTarget(), { type: "landscape-primary", angle: 0 }) };
 
 // ------------------------------------------------------------------ window
 
@@ -1662,10 +1666,10 @@ expose({ EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, Whe
 global.scroll = global.scrollTo;
 for (const k of ["setImmediate"]) delete global[k];
 const document = wrap(0);
-const fixedGlobals = { window: global, self: global, top: global, parent: global, frames: global, document, navigator, clientInformation: navigator, history, screen, performance, crypto, customElements: new CustomElementRegistry(), localStorage: new Storage(), sessionStorage: new Storage(), name: "", status: "", closed: false, opener: null, frameElement: null, length: 0, origin: location.origin, isSecureContext: location.protocol === "https:", devicePixelRatio: 1, external: {}, visualViewport: Object.assign(new EventTarget(), { get width() { return $.view()[0]; }, get height() { return $.view()[1]; }, scale: 1, offsetTop: 0, offsetLeft: 0 }), trustedTypes: undefined };
+const fixedGlobals = { window: global, self: global, top: global, parent: global, frames: global, document, navigator, clientInformation: navigator, history, screen, performance, crypto, customElements: new CustomElementRegistry(), localStorage: new Storage(), sessionStorage: new Storage(), name: "", status: "", closed: false, opener: null, frameElement: null, length: 0, origin: location.origin, isSecureContext: location.protocol === "https:", devicePixelRatio: 1, external: {}, visualViewport: Object.assign(new EventTarget(), { get width() { return windowSize()[0]; }, get height() { return windowSize()[1]; }, scale: 1, offsetTop: 0, offsetLeft: 0 }), trustedTypes: undefined };
 for (const k in fixedGlobals) if (fixedGlobals[k] !== undefined) Object.defineProperty(global, k, { value: fixedGlobals[k], writable: true, configurable: true, enumerable: true });
 Object.defineProperty(global, "location", { get: () => location, set: v => { location.href = v; }, configurable: false, enumerable: true });
-const live = { innerWidth: () => $.view()[0], innerHeight: () => $.view()[1], outerWidth: () => $.view()[0], outerHeight: () => $.view()[1], scrollX: () => scrollPos()[0], scrollY: () => scrollPos()[1], pageXOffset: () => scrollPos()[0], pageYOffset: () => scrollPos()[1], screenX: () => 0, screenY: () => 0, screenLeft: () => 0, screenTop: () => 0 };
+const live = { innerWidth: () => windowSize()[0], innerHeight: () => windowSize()[1], outerWidth: () => windowSize()[0], outerHeight: () => windowSize()[1], scrollX: () => scrollPos()[0], scrollY: () => scrollPos()[1], pageXOffset: () => scrollPos()[0], pageYOffset: () => scrollPos()[1], screenX: () => 0, screenY: () => 0, screenLeft: () => 0, screenTop: () => 0 };
 for (const k in live) Object.defineProperty(global, k, { get: live[k], set(v) { Object.defineProperty(global, k, { value: v, writable: true, configurable: true }); }, configurable: true, enumerable: true });
 Object.defineProperties(global, Object.getOwnPropertyDescriptors(handlers([...COMMON, "beforeunload", "unload", "hashchange", "popstate", "message", "messageerror", "online", "offline", "pagehide", "pageshow", "storage", "unhandledrejection", "rejectionhandled"])));
 Object.defineProperty(Object.prototype, Symbol.for("peramban"), { value: undefined, configurable: true }); delete Object.prototype[Symbol.for("peramban")];

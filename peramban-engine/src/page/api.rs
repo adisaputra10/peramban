@@ -690,9 +690,11 @@ const API: &[(&str, F)] = &[
     }),
     ("styleSet", set_style),
     ("sheet", |c, v| {
-        c.sheet(a(v, 0).str());
+        let u = a(v, 0).str();
+        let here = matches!(c.sheets.get(u), Some(Some(_)));
+        c.sheet(u);
         c.dom.version += 1;
-        Ret::Nothing
+        Ret::Bool(here)
     }),
     ("extra", |c, v| {
         if let Some(n) = id(c, v, 0) {

@@ -1131,6 +1131,8 @@ struct Live {
 
 impl Live {
     fn hook(&mut self, name: &str, args: Vec<Ret>) -> Vec<Arg> {
+        // Whatever ran may have set a timer.
+        self.next = Some(Duration::ZERO);
         self.js
             .as_mut()
             .map(|j| j.hook(name, args))
@@ -1687,6 +1689,7 @@ mod tests {
                                 "import {two} from './n.js'; export const four = two * 2; export const at = import.meta.url".into(),
                             ),
                             "/n.js" => ("text/javascript", "export const two = 2".into()),
+                            "/x.css" => ("text/css", "u{}".into()),
                             "/late.js" => ("text/javascript", "window.late = 'late'".into()),
                             _ => ("text/plain", ask.clone()),
                         };
@@ -1713,8 +1716,8 @@ mod tests {
             ..Start::default()
         };
         let view = View {
-            width: 800.0,
-            height: 600.0,
+            width: 800.4,
+            height: 600.3,
             dark: false,
         };
         let tell = move |e| {
@@ -1844,6 +1847,28 @@ mod tests {
                document.title = o.join(' | ');
              })().catch(e => document.title = String(e));
              </script>",
+            vec![],
+            want,
+        );
+        assert_eq!(t, want);
+    }
+
+    #[test]
+    fn what_youtube_needs() {
+        // A style sheet that is there already, white space between the items
+        // of a flexbox, something fixed in something absolute, whole sizes.
+        let want = "load 2 | 20 | 50,7 | true";
+        let (t, _) = live(
+            "<body style='margin:0;font:14px/20px Arial'><link rel=stylesheet href='/x.css'>
+             <div id=f style='display:flex;white-space:pre'>\n<b>a</b>\n\n</div>
+             <div style='position:absolute;left:0;right:0'><p><i id=x style='position:fixed;top:7px;width:50px'>a</i></p></div>
+             <script>onload = async () => {
+               const at = () => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/x.css';
+                 const p = new Promise(r => l.onload = r); document.head.append(l); return p; };
+               await at(); await at();
+               const b = x.getBoundingClientRect();
+               document.title = ['load 2', f.offsetHeight, [b.width, b.top], [innerWidth, innerHeight, screen.width, document.documentElement.clientWidth].every(Number.isInteger)].join(' | ');
+             }</script>",
             vec![],
             want,
         );

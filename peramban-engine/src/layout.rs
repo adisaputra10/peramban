@@ -172,6 +172,10 @@ impl Build<'_> {
                 && t.bytes().all(|c| c.is_ascii_whitespace()))
     }
 
+    fn spaces(&self, b: usize) -> bool {
+        matches!(&self.boxes[b].what, What::Text(t) if t.bytes().all(|c| c.is_ascii_whitespace()))
+    }
+
     fn node(&mut self, id: Id, link: Option<Id>, deco: (bool, bool), out: &mut Vec<usize>) {
         if let Kind::Text(t) = &self.dom.nodes[id].kind {
             let Some(style) = self.dom.nodes[id]
@@ -332,7 +336,11 @@ impl Build<'_> {
                 run.push(k);
                 continue;
             }
-            if run.iter().any(|r| !self.blank(*r)) {
+            // Between the items of a flexbox or grid, white space never counts.
+            if run
+                .iter()
+                .any(|r| !self.blank(*r) && !(items && self.spaces(*r)))
+            {
                 let mut s = style.inherit();
                 s.display = Display::Block;
                 let b = self.push(Rc::new(s), None, None, What::Block);
@@ -2801,7 +2809,9 @@ impl Layout<'_> {
             (out.w - e[1] - e[3], out.h - e[0] - e[2])
         };
         let (ox, oy) = if root { (0.0, 0.0) } else { (e[3], e[0]) };
-        for (k, sx, sy) in found {
+        let mut next = 0;
+        while let Some(&(k, sx, sy)) = found.get(next) {
+            next += 1;
             let s = self.style(k);
             if s.position == Position::Fixed && !root {
                 // Belongs to the window; keep looking further out.
@@ -2866,6 +2876,9 @@ impl Layout<'_> {
                 oy,
                 sy,
             );
+            // What is fixed to the window may be inside of it.
+            let (x, y) = (f.x, f.y);
+            find_later(&mut f, x, y, &mut found);
             out.kids.push(f);
         }
     }
