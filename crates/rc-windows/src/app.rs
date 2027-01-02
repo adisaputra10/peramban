@@ -21,7 +21,8 @@ use webview2_com::{
     BrowserExtensionRemoveCompletedHandler, ClearBrowsingDataCompletedHandler,
     ContentLoadingEventHandler, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-    HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
@@ -62,12 +63,8 @@ pub const WM_VPN: u32 = WM_APP + 4;
 const WM_VPN_FILE: u32 = WM_APP + 5;
 static VPN_FILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// The old web engine has ended after [`App::restart_engine`]. With a WPARAM
-/// it is a deadline instead: [`GATHERED`] or [`RESTORED`].
+/// it is a deadline instead, see [`App::on_deadline`].
 const WM_RESTART_ENGINE: u32 = WM_APP + 6;
-/// Cookies that were not read by now are left behind.
-const GATHERED: usize = 1;
-/// Tabs no longer wait for their cookies.
-const RESTORED: usize = 2;
 /// The extension worker left its answer in [`PREPARED`].
 const WM_EXTENSION: u32 = WM_APP + 3;
 static PREPARED: std::sync::Mutex<Option<Result<Extension, String>>> = std::sync::Mutex::new(None);
@@ -96,6 +93,23 @@ struct Typed {
     user: String,
     pass: String,
     at: Instant,
+}
+
+/// Where to read cookies, and where they go.
+struct Source {
+    wv: ICoreWebView2,
+    to_private: bool,
+    only_session: bool,
+    method: &'static str,
+}
+
+struct Gathering {
+    /// Answers still to come.
+    left: usize,
+    /// Restart the engine afterwards; else the tabs move to the normal profile.
+    restart: bool,
+    /// The VPN was turned on during such a move.
+    then_restart: bool,
 }
 
 pub fn install(app: Rc<RefCell<App>>) {
@@ -189,6 +203,17 @@ struct Tab {
     pw_name: Option<(String, String)>,
 }
 
+impl Tab {
+    /// Sound can be heard from this tab. Muted videos do not count.
+    fn is_playing(&self) -> bool {
+        let mut playing = BOOL(0);
+        if let Some(Ok(w8)) = self.webview.as_ref().map(|w| w.cast::<ICoreWebView2_8>()) {
+            let _ = unsafe { w8.IsDocumentPlayingAudio(&mut playing) };
+        }
+        playing.as_bool()
+    }
+}
+
 // ------------------------------------------------------------------------ app
 
 pub struct App {
@@ -255,13 +280,17 @@ pub struct App {
     vpn_error: Option<String>,
     /// The running engine uses the VPN proxy. It only takes one at its start.
     proxied: bool,
-    /// How many profiles still have to hand over their cookies before the
-    /// engine restarts.
-    gathering: Option<usize>,
-    /// Cookies to put back after that restart, by "in private".
+    /// Cookies are being read, see [`App::gather`].
+    gathering: Option<Gathering>,
+    deadline_id: usize,
+    /// Cookies to put into a new tab's profile, by "in private".
     cookies: Vec<(bool, Vec<Value>)>,
     /// Profiles being given their cookies, and how many are left to set.
     restoring: Vec<(bool, usize)>,
+    /// A tab has used the profile on disk, see [`add_disk_profile`].
+    on_disk: bool,
+    /// Incognito tabs and a Private Session share one cookie store.
+    incognito_used: bool,
     /// A `pritunl://` link a page tried to open, offered in the VPN panel.
     vpn_offer: Option<String>,
     /// A file just picked, until the panel has been told.
@@ -349,6 +378,9 @@ impl App {
             vpn_error: None,
             proxied,
             gathering: None,
+            deadline_id: 0,
+            incognito_used: false,
+            on_disk: false,
             cookies: Vec::new(),
             restoring: Vec::new(),
             vpn_offer: None,
@@ -616,6 +648,7 @@ impl App {
     ) {
         let id = self.next_id;
         self.next_id += 1;
+        self.incognito_used |= incognito;
         let url = url.unwrap_or_default();
         self.tabs.push(Tab {
             id,
@@ -715,6 +748,7 @@ impl App {
                     }
                 }
 
+                self.on_disk |= !self.tabs[idx].in_private;
                 if !self.restore_cookies(idx) {
                     self.open_wanted(idx);
                 }
@@ -897,6 +931,16 @@ impl App {
             }));
             let mut t = 0i64;
             let _ = wv.add_NewWindowRequested(&h, &mut t);
+
+            // -- sound starts or stops
+            let h = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(|_s, _a| {
+                with_app(|a| a.push_state());
+                Ok(())
+            }));
+            let mut t = 0i64;
+            if let Ok(w8) = wv.cast::<ICoreWebView2_8>() {
+                let _ = w8.add_IsDocumentPlayingAudioChanged(&h, &mut t);
+            }
 
             // -- right-click on a link
             let env = self.env.clone();
@@ -1715,12 +1759,8 @@ impl App {
         };
         unsafe {
             let _ = ctrl.SetIsVisible(false);
-            let mut playing = BOOL(0);
-            if let Ok(w8) = wv.cast::<ICoreWebView2_8>() {
-                let _ = w8.IsDocumentPlayingAudio(&mut playing);
-            }
             let has_popup = self.tabs.iter().any(|t| t.opener == Some(tab.id));
-            if tab.loading || tab.wants.is_some() || playing.as_bool() || has_popup {
+            if tab.loading || tab.wants.is_some() || tab.is_playing() || has_popup {
                 return;
             }
             if let Ok(w19) = wv.cast::<ICoreWebView2_19>() {
@@ -2279,6 +2319,8 @@ impl App {
                     "loading": t.loading,
                     "active": i == self.active,
                     "incognito": t.incognito,
+                    "private": t.in_private,
+                    "audio": t.is_playing(),
                 })
             })
             .collect();
@@ -3022,7 +3064,12 @@ impl App {
     /// Session only lives in the engine's memory and would end with it. The
     /// cookies stay in our memory meanwhile and are never written to disk.
     fn restart_with_cookies(&mut self) {
-        if self.gathering.is_some() || self.recovering {
+        if let Some(g) = &mut self.gathering {
+            // Connected without the proxy, the pages would bypass the VPN.
+            g.then_restart = true;
+            return;
+        }
+        if self.recovering {
             return;
         }
         let mut from: Vec<(bool, ICoreWebView2)> = Vec::new();
@@ -3035,39 +3082,79 @@ impl App {
                 }
             }
         }
-        self.cookies.clear();
-        self.gathering = Some(from.len());
+        let from = from
+            .into_iter()
+            .map(|(private, wv)| Source {
+                wv,
+                to_private: private,
+                // A normal profile keeps the ones with an end date itself.
+                only_session: !private,
+                method: "Network.getAllCookies",
+            })
+            .collect();
+        self.gather(from, true);
+    }
+
+    /// Read cookies, then restart the engine or move the tabs over to the
+    /// normal profile.
+    fn gather(&mut self, from: Vec<Source>, restart: bool) {
+        self.gathering = Some(Gathering {
+            left: from.len(),
+            restart,
+            then_restart: false,
+        });
         if from.is_empty() {
+            self.gathered();
+            return;
+        }
+        for s in from {
+            if let Ok(w3) = s.wv.cast::<ICoreWebView2_3>() {
+                let _ = unsafe { w3.Resume() };
+            }
+            let (to_private, only_session) = (s.to_private, s.only_session);
+            passwords::call(&s.wv, s.method, &json!({}), move |r| {
+                with_app(move |a| a.gather_cookies(to_private, only_session, &r));
+            });
+        }
+        self.deadline(Duration::from_secs(3));
+    }
+
+    fn gather_cookies(&mut self, to_private: bool, only_session: bool, r: &Value) {
+        let Some(g) = &mut self.gathering else {
+            return;
+        };
+        let all = r["cookies"].as_array().map_or(&[][..], Vec::as_slice);
+        let list: Vec<Value> = all
+            .iter()
+            .filter(|c| !only_session || c["session"] == true)
+            .map(cookie_param)
+            .collect();
+        g.left = g.left.saturating_sub(1);
+        let done = g.left == 0;
+        if !list.is_empty() {
+            match self.cookies.iter_mut().find(|(p, _)| *p == to_private) {
+                Some((_, known)) => known.extend(list),
+                None => self.cookies.push((to_private, list)),
+            }
+        }
+        if done {
+            self.gathered();
+        }
+    }
+
+    fn gathered(&mut self) {
+        let Some(g) = self.gathering.take() else {
+            return;
+        };
+        if g.restart {
             self.restart_engine();
             return;
         }
-        for (in_private, wv) in from {
-            if let Ok(w3) = wv.cast::<ICoreWebView2_3>() {
-                let _ = unsafe { w3.Resume() };
-            }
-            passwords::call(&wv, "Network.getAllCookies", &json!({}), move |r| {
-                with_app(move |a| a.gather_cookies(in_private, &r));
-            });
+        self.move_to_standard();
+        if g.then_restart {
+            self.restart_with_cookies();
         }
-        self.deadline(GATHERED, Duration::from_secs(3));
-    }
-
-    fn gather_cookies(&mut self, in_private: bool, r: &Value) {
-        let Some(left) = self.gathering else { return };
-        let all = r["cookies"].as_array().map_or(&[][..], Vec::as_slice);
-        // A normal profile keeps the ones with an end date itself.
-        let list: Vec<Value> = all
-            .iter()
-            .filter(|c| in_private || c["session"] == true)
-            .map(cookie_param)
-            .collect();
-        if !list.is_empty() {
-            self.cookies.push((in_private, list));
-        }
-        self.gathering = Some(left.saturating_sub(1));
-        if left <= 1 {
-            self.restart_engine();
-        }
+        self.push_state();
     }
 
     /// Give the profile of a new tab its cookies back. `true` when the tab has
@@ -3083,7 +3170,7 @@ impl App {
                         with_app(move |a| a.cookie_restored(in_private));
                     });
                 }
-                self.deadline(RESTORED, Duration::from_secs(5));
+                self.deadline(Duration::from_secs(5));
             }
         }
         self.restoring.iter().any(|(p, _)| *p == in_private)
@@ -3109,23 +3196,25 @@ impl App {
     }
 
     /// The engine did not answer in time: go on without the cookies.
-    fn on_deadline(&mut self, which: usize) {
-        if which == GATHERED && self.gathering.is_some() {
-            self.restart_engine();
-        } else if which == RESTORED {
-            for (in_private, _) in std::mem::take(&mut self.restoring) {
-                self.open_waiting(in_private);
-            }
+    fn on_deadline(&mut self, id: usize) {
+        if id != self.deadline_id {
+            return;
+        }
+        self.gathered();
+        for (in_private, _) in std::mem::take(&mut self.restoring) {
+            self.open_waiting(in_private);
         }
     }
 
-    fn deadline(&self, which: usize, after: Duration) {
-        let hwnd = self.hwnd.0 as isize;
+    /// Only the latest one counts.
+    fn deadline(&mut self, after: Duration) {
+        self.deadline_id += 1;
+        let (id, hwnd) = (self.deadline_id, self.hwnd.0 as isize);
         std::thread::spawn(move || {
             std::thread::sleep(after);
             let hwnd = HWND(hwnd as *mut core::ffi::c_void);
             unsafe {
-                let _ = PostMessageW(Some(hwnd), WM_RESTART_ENGINE, WPARAM(which), LPARAM(0));
+                let _ = PostMessageW(Some(hwnd), WM_RESTART_ENGINE, WPARAM(id), LPARAM(0));
             }
         });
     }
@@ -3232,13 +3321,41 @@ impl App {
     }
 
     /// The engine blocks extensions in InPrivate tabs, so using one means a
-    /// Standard Session. The normal tabs move over and load their page again;
-    /// incognito tabs stay as they are.
+    /// Standard Session. The normal tabs move over with their cookies, which are
+    /// stored on disk from then on, and load their page again. Incognito tabs
+    /// stay as they are.
     fn use_standard_session(&mut self) {
         if !self.prefs.keep_session {
             self.prefs.keep_session = true;
             let _ = self.prefs.save();
         }
+        if self.gathering.is_some() || self.recovering {
+            return;
+        }
+        // What was done in an incognito tab must not end up on disk. Once there
+        // was one, only the cookies of the pages in the normal tabs are taken.
+        let (most, method) = if self.incognito_used {
+            (usize::MAX, "Network.getCookies")
+        } else {
+            (1, "Network.getAllCookies")
+        };
+        let from: Vec<Source> = self
+            .tabs
+            .iter()
+            .filter(|t| t.in_private && !t.incognito)
+            .filter_map(|t| t.webview.clone())
+            .take(most)
+            .map(|wv| Source {
+                wv,
+                to_private: false,
+                only_session: false,
+                method,
+            })
+            .collect();
+        self.gather(from, false);
+    }
+
+    fn move_to_standard(&mut self) {
         for idx in 0..self.tabs.len() {
             let t = &mut self.tabs[idx];
             if !t.in_private || t.incognito {
@@ -3427,6 +3544,7 @@ impl App {
     /// storage that still has to be wiped.
     fn end_identity(&mut self) -> Vec<ICoreWebView2Profile2> {
         self.cookies.clear();
+        self.incognito_used = false;
         // A new identity means a new canvas key as well as fresh storage.
         self.seed.rotate();
         // Take the profiles while the webviews still exist, then close every
@@ -3981,6 +4099,38 @@ fn cookie_param(c: &Value) -> Value {
     p
 }
 
+/// The engine only gives access to a profile while a webview uses it. When the
+/// last tab on the disk profile is gone, open it once more so that it is wiped
+/// too. The caller closes the returned controller afterwards.
+fn add_disk_profile(profiles: &mut Vec<ICoreWebView2Profile2>) -> Option<ICoreWebView2Controller> {
+    let (env, hwnd) = with_app_value(|a| a.on_disk.then(|| (a.env.clone(), a.hwnd)))??;
+    let on_disk = |p: &ICoreWebView2Profile2| {
+        let mut in_private = BOOL(1);
+        let _ = unsafe { p.IsInPrivateModeEnabled(&mut in_private) };
+        !in_private.as_bool()
+    };
+    if profiles.iter().any(on_disk) {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let made = Rc::new(RefCell::new(None));
+    let slot = made.clone();
+    webview::create_controller(&env, hwnd, false, move |res| {
+        *slot.borrow_mut() = res.ok();
+        let _ = tx.send(());
+    })
+    .ok()?;
+    pump_until(rx, Duration::from_secs(3));
+    let created = made.borrow_mut().take()?;
+    let profile = created
+        .webview
+        .cast::<ICoreWebView2_13>()
+        .and_then(|w| unsafe { w.Profile() })
+        .and_then(|p| p.cast());
+    profiles.extend(profile);
+    Some(created.controller)
+}
+
 /// Wipe the browsing data of each profile, waiting at most `timeout` for each.
 fn clear_profiles(profiles: &[ICoreWebView2Profile2], timeout: Duration) {
     for profile in profiles {
@@ -4064,8 +4214,12 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             LRESULT(0)
         }
         WM_NEW_IDENTITY => {
-            if let Some(profiles) = with_app_value(App::end_identity) {
+            if let Some(mut profiles) = with_app_value(App::end_identity) {
+                let opened = add_disk_profile(&mut profiles);
                 clear_profiles(&profiles, Duration::from_secs(2));
+                if let Some(c) = opened {
+                    let _ = unsafe { c.Close() };
+                }
                 with_app(|a| {
                     if !a.closing {
                         a.new_tab(None, true);
@@ -4165,6 +4319,8 @@ fn run_shutdown(hwnd: HWND) {
         }
     });
 
+    let clear = with_app_value(|a| a.prefs.clear_on_exit()) == Some(true);
+    controllers.extend(clear.then(|| add_disk_profile(&mut profiles)).flatten());
     clear_profiles(&profiles, Duration::from_secs(3));
 
     // A clean exit: the session is no longer "dirty", so the next start does
