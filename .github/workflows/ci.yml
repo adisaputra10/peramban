@@ -155,12 +155,12 @@ jobs:
         run: |
           cargo test -p rc-core -p rc-ovpn
           if ($LastExitCode -ne 0) { exit $LastExitCode }
-          cargo test -p rustchrome-win
+          cargo test -p rustchrome-win -p peramban-engine
           if ($LastExitCode -ne 0) { exit $LastExitCode }
 
       - name: Clippy (informational)
         continue-on-error: true
-        run: cargo clippy -p rc-core -p rc-ovpn -p rustchrome-win --all-targets
+        run: cargo clippy -p rc-core -p rc-ovpn -p rustchrome-win -p peramban-engine --all-targets
 
       - name: Release build
         run: cargo build --release -p rustchrome-win
@@ -266,12 +266,12 @@ jobs:
         run: |
           cargo test -p rc-core -p rc-ovpn
           if ($LastExitCode -ne 0) { exit $LastExitCode }
-          cargo test -p rustchrome-win
+          cargo test -p rustchrome-win -p peramban-engine
           if ($LastExitCode -ne 0) { exit $LastExitCode }
 
       - name: Clippy (informational)
         continue-on-error: true
-        run: cargo clippy -p rc-core -p rc-ovpn -p rustchrome-win --all-targets
+        run: cargo clippy -p rc-core -p rc-ovpn -p rustchrome-win -p peramban-engine --all-targets
 
       - name: Release build
         run: cargo build --release -p rustchrome-win

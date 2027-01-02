@@ -459,6 +459,29 @@ pub fn copy(owner: HWND, text: &str) -> bool {
     }
 }
 
+/// The text that was copied last.
+pub fn paste(owner: HWND) -> Option<String> {
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    unsafe {
+        OpenClipboard(Some(owner)).ok()?;
+        let text = GetClipboardData(13).ok().and_then(|h| {
+            let mem = windows::Win32::Foundation::HGLOBAL(h.0);
+            let at = GlobalLock(mem) as *const u16;
+            if at.is_null() {
+                return None;
+            }
+            // SAFETY: the clipboard holds this many bytes while it is open.
+            let all = std::slice::from_raw_parts(at, GlobalSize(mem) / 2);
+            let text = all.split(|u| *u == 0).next().map(String::from_utf16_lossy);
+            let _ = GlobalUnlock(mem);
+            text
+        });
+        let _ = CloseClipboard();
+        text
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

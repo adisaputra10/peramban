@@ -39,7 +39,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::extensions::{self, Extension};
 use crate::passwords::{self, Login, Offer, Report, Vault};
+use crate::rustview::{self, Act, Go};
 use crate::{chrome, downloads, pages, privacy, titlebar, vpn, webview, window};
+use peramban_engine::page::Start;
 
 /// Process start, for the startup measurement.
 pub static STARTUP: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -74,6 +76,8 @@ static PREPARED: std::sync::Mutex<Option<Result<Extension, String>>> = std::sync
 const WM_PASSWORDS: u32 = WM_APP + 7;
 /// Delete the data chosen in `App::clearing`.
 const WM_CLEAR_DATA: u32 = WM_APP + 8;
+/// The Rust engine has something to tell, see [`rustview::take_events`].
+pub const WM_RUST: u32 = WM_APP + 9;
 static PASSWORD_EVENT: std::sync::Mutex<Option<PasswordEvent>> = std::sync::Mutex::new(None);
 
 enum PasswordEvent {
@@ -206,6 +210,26 @@ struct Tab {
     pw_name: Option<(String, String)>,
     /// What this tab last added to the history.
     visit: Option<Visited>,
+    /// WebView2 was asked for a webview; a tab that starts with a page in the
+    /// Rust engine gets one when it needs it.
+    asked: bool,
+    /// The Rust engine's side of this tab.
+    rust: Option<rustview::View>,
+    /// That side is the one to show.
+    rust_on: bool,
+    /// Its page can be heard.
+    rust_sound: bool,
+    side: Side,
+}
+
+/// Where the Rust engine's pages are while WebView2 shows something.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Nowhere,
+    /// Back returns to them, as long as this navigation (0: the one about to
+    /// begin) is the current one.
+    Back(u64),
+    Forward,
 }
 
 struct Visited {
@@ -226,6 +250,9 @@ struct Clear {
 impl Tab {
     /// Sound can be heard from this tab. Muted videos do not count.
     fn is_playing(&self) -> bool {
+        if self.rust_on {
+            return self.rust_sound;
+        }
         let mut playing = BOOL(0);
         if let Some(Ok(w8)) = self.webview.as_ref().map(|w| w.cast::<ICoreWebView2_8>()) {
             let _ = unsafe { w8.IsDocumentPlayingAudio(&mut playing) };
@@ -242,6 +269,9 @@ pub struct App {
     pub prefs: Prefs,
     pub chrome: Option<chrome::Chrome>,
     tabs: Vec<Tab>,
+    /// Cookies of the Rust engine, kept in memory only: for normal tabs, and
+    /// for incognito ones.
+    jars: [std::sync::Arc<peramban_engine::jar::Jar>; 2],
     pub active: usize,
     pub next_id: u64,
     pub session: SessionState,
@@ -409,6 +439,7 @@ impl App {
             gathering: None,
             deadline_id: 0,
             incognito_used: false,
+            jars: Default::default(),
             on_disk: false,
             cookies: Vec::new(),
             restoring: Vec::new(),
@@ -704,16 +735,30 @@ impl App {
             pw_page: None,
             pw_name: None,
             visit: None,
+            asked: false,
+            rust: None,
+            rust_on: false,
+            rust_sound: false,
+            side: Side::Nowhere,
         });
         if activate || self.tabs.len() == 1 {
             self.active = self.tabs.len() - 1;
         }
-        self.create_tab_view(id, in_private);
+        let idx = self.tabs.len() - 1;
+        let url = self.tabs[idx].url.clone();
+        if self.tabs[idx].popup.is_none() && self.wants_rust(&url) {
+            self.load_rust(idx, &url, Go::New);
+        } else {
+            self.create_tab_view(id, in_private);
+        }
         self.relayout();
         self.push_state();
     }
 
     fn create_tab_view(&mut self, id: u64, in_private: bool) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            t.asked = true;
+        }
         let r = webview::create_controller(&self.env, self.hwnd, in_private, move |res| {
             with_app(move |a| a.on_controller(id, res));
         });
@@ -750,7 +795,7 @@ impl App {
                 }
             }
             Ok(created) => {
-                let is_active = idx == self.active;
+                let is_active = idx == self.active && !self.tabs[idx].rust_on;
                 privacy::configure(&created.webview, &self.prefs, false);
                 let ua = if self.prefs.antifp {
                     Some(self.ua.clone())
@@ -798,7 +843,7 @@ impl App {
     fn open_wanted(&mut self, idx: usize) {
         match self.tabs[idx].wants.clone() {
             Some(url) if url.is_empty() => self.show_new_tab(idx),
-            Some(url) => self.load_in(idx, &url),
+            Some(url) => self.load_wanted(idx, &url),
             None => {}
         }
     }
@@ -853,6 +898,11 @@ impl App {
                     // Filters do not apply here: opening a site from the address
                     // bar or a link is never an ad or tracker request.
                     let allowed = rc_core::is_allowed_navigation(&uri);
+                    let to = uri.clone();
+                    if allowed && with_app_value(|a| a.take_over(id, to)) == Some(true) {
+                        let _ = args.SetCancel(true);
+                        return Ok(());
+                    }
                     if !allowed {
                         let _ = args.SetCancel(true);
                     }
@@ -1078,33 +1128,18 @@ impl App {
     /// Per-site shield + EasyList-derived filter decision for a request URL.
     /// `site` is the requesting tab's document URL.
     fn should_block_for(&self, id: u64, uri: &str) -> bool {
-        if !self.prefs.block_ads && !self.prefs.block_trackers {
-            return false;
-        }
         let site = self
             .tabs
             .iter()
             .find(|t| t.id == id)
             .map(|t| t.url.as_str())
             .filter(|u| !u.is_empty() && !u.starts_with("about:"));
-        // The page itself, as opposed to something the page loads.
-        if site == Some(uri) {
-            return false;
-        }
-        let site_host = site.and_then(rc_core::features::host_of);
-        let target_host = rc_core::features::host_of(uri);
-        let third = target_host
-            .as_deref()
-            .zip(site_host.as_deref())
-            .map(|(a, b)| rc_core::filter::is_third_party(a, b));
-        rc_core::filter::should_block(
+        is_blocked(
             &self.filters,
             &self.shields,
+            site,
             uri,
-            site_host.as_deref(),
-            third,
-            self.prefs.block_ads,
-            self.prefs.block_trackers,
+            (self.prefs.block_ads, self.prefs.block_trackers),
         )
     }
 
@@ -1193,7 +1228,9 @@ impl App {
 
     /// Render a page of our own, showing `url` as its address.
     fn show_own_page(&mut self, idx: usize, html: &str, url: String) -> bool {
+        self.leave_rust(idx);
         let Some(wv) = self.tabs.get(idx).and_then(|t| t.webview.clone()) else {
+            self.need_view(idx);
             return false;
         };
         let t = &mut self.tabs[idx];
@@ -1367,7 +1404,16 @@ impl App {
     }
 
     fn show_new_tab(&mut self, idx: usize) {
-        if self.tabs.get(idx).is_none_or(|t| t.webview.is_none()) {
+        let Some(t) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        if t.webview.is_none() {
+            t.wants = Some(String::new());
+            t.url.clear();
+            t.title = "New Tab".to_string();
+            t.is_new_tab = true;
+            self.leave_rust(idx);
+            self.need_view(idx);
             return;
         }
         if let Some(first) = self.compat_queue.first().cloned() {
@@ -1378,10 +1424,12 @@ impl App {
         let html = if self.probe.is_some() {
             rc_core::privacy::probe_html()
         } else {
+            let (engine, label, template) = self.search();
             pages::new_tab_html(
-                &self.prefs.engine,
-                self.prefs.engine_label(),
-                &self.prefs.template_for(&self.prefs.engine),
+                self.rust_mode(),
+                &engine,
+                &label,
+                &template,
                 &self.prefs.palette(),
             )
         };
@@ -1398,7 +1446,185 @@ impl App {
                 return;
             }
         }
-        let Some(wv) = self.tabs.get(idx).and_then(|t| t.webview.clone()) else {
+        if self.wants_rust(url) {
+            self.load_rust(idx, url, Go::New);
+        } else {
+            self.load_webview(idx, url);
+        }
+    }
+
+    // ------------------------------------------------------------ rust engine
+
+    /// New pages open in the Rust engine.
+    fn rust_mode(&self) -> bool {
+        self.prefs.render_engine == "rust"
+            && !self.smoke
+            && self.probe.is_none()
+            && self.compat.is_none()
+    }
+
+    fn wants_rust(&self, url: &str) -> bool {
+        self.rust_mode()
+            && (url.starts_with("https://") || url.starts_with("http://"))
+            && (peramban_engine::page::try_all()
+                || !rc_core::features::host_of(url).is_some_and(|h| needs_chromium(&h)))
+    }
+
+    /// Id, name and address of the search engine. The built-in ones turn away
+    /// browsers they do not know, except for this version of DuckDuckGo.
+    fn search(&self) -> (String, String, String) {
+        let id = &self.prefs.engine;
+        if self.rust_mode() && rc_core::SEARCH_ENGINES.iter().any(|e| e.0 == id) {
+            let at = "https://html.duckduckgo.com/html/?q={q}";
+            return ("ddg".into(), "DuckDuckGo".into(), at.into());
+        }
+        let label = self.prefs.engine_label().to_string();
+        (id.clone(), label, self.prefs.template_for(id))
+    }
+
+    /// Create the webview of a tab that did without one so far.
+    fn need_view(&mut self, idx: usize) {
+        let t = &self.tabs[idx];
+        if t.webview.is_none() && !t.asked {
+            self.create_tab_view(t.id, t.in_private);
+        }
+    }
+
+    /// WebView2 is going to show something in this tab.
+    fn leave_rust(&mut self, idx: usize) {
+        let Some(t) = self.tabs.get_mut(idx).filter(|t| t.rust_on) else {
+            return;
+        };
+        if let Some(v) = &t.rust {
+            v.close();
+        }
+        t.rust_on = false;
+        t.loading = false;
+        t.side = Side::Back(0);
+        self.show_side(idx);
+    }
+
+    /// Show the side of the tab that is on, and keep the other one quiet.
+    fn show_side(&mut self, idx: usize) {
+        let t = &self.tabs[idx];
+        if let Some(Ok(w8)) = t.webview.as_ref().map(|w| w.cast::<ICoreWebView2_8>()) {
+            let _ = unsafe { w8.SetIsMuted(t.rust_on) };
+        }
+        self.sync_tab_memory();
+        self.relayout();
+    }
+
+    /// The front page wants to open `uri`. `true` when that is done here.
+    fn take_over(&mut self, id: u64, uri: String) -> bool {
+        let front = |t: &&Tab| t.id == id && !t.rust_on && t.is_new_tab && t.title == "New Tab";
+        if !self.tabs.iter().any(|t| front(&t)) {
+            return false;
+        }
+        if let Some(engine) = uri.strip_prefix(pages::SWITCH) {
+            if self.prefs.set_json("render_engine", &json!(engine)) {
+                let _ = self.prefs.save();
+                // Not while the page is still being told that it stays.
+                with_app(|a| {
+                    a.apply_pref_side_effects("render_engine");
+                    a.push_state();
+                });
+            }
+            return true;
+        }
+        if !self.wants_rust(&uri) {
+            return false;
+        }
+        with_app(move |a| {
+            if let Some(idx) = a.tabs.iter().position(|t| t.id == id) {
+                a.load_rust(idx, &uri, Go::New);
+                if idx == a.active {
+                    a.focus_active_tab();
+                }
+            }
+        });
+        true
+    }
+
+    fn load_rust(&mut self, idx: usize, url: &str, go: Go) {
+        let from = Start {
+            url: url.to_string(),
+            ..Start::default()
+        };
+        self.start_rust(idx, &from, go);
+    }
+
+    fn start_rust(&mut self, idx: usize, from: &Start, go: Go) {
+        let url = from.url.as_str();
+        let (id, hwnd) = (self.tabs[idx].id, self.hwnd);
+        if self.tabs[idx].rust.is_none() {
+            self.tabs[idx].rust = rustview::View::new(hwnd, id);
+        }
+        if self.tabs[idx].rust.is_none() {
+            return self.load_webview(idx, url);
+        }
+        self.trace(&format!("tab {id} rust engine {url}"));
+        if let Some(wv) = self.tabs[idx]
+            .webview
+            .as_ref()
+            .filter(|_| !self.tabs[idx].rust_on)
+        {
+            let _ = unsafe { wv.Stop() };
+        }
+        let t = &mut self.tabs[idx];
+        if t.side == Side::Forward && go == Go::New {
+            if let Some(v) = &mut t.rust {
+                v.forget();
+            }
+        }
+        t.side = Side::Nowhere;
+        t.rust_on = true;
+        t.rust_sound = false;
+        t.url = url.to_string();
+        t.title = rc_core::features::host_of(url).unwrap_or_default();
+        t.is_new_tab = false;
+        t.failed = false;
+        t.stopped = false;
+        t.loading = true;
+        t.own_url = None;
+        t.wants = None;
+        self.show_side(idx);
+        self.apply_site_zoom(id);
+        let zoom = self.tabs[idx].zoom;
+        let (filters, shields) = (self.filters.clone(), self.shields.clone());
+        let on = (self.prefs.block_ads, self.prefs.block_trackers);
+        let block: peramban_engine::page::Blocker =
+            Box::new(move |uri, site| is_blocked(&filters, &shields, Some(site), uri, on));
+        let hidden = self.tabs[idx].incognito;
+        let port = self.vpn.port();
+        let o = peramban_engine::page::Options {
+            proxy: port.map(|p| std::net::SocketAddr::from(([127, 0, 0, 1], p))),
+            agent: rustview::AGENT.into(),
+            block,
+            cookies: self.jars[usize::from(hidden)].clone(),
+            lazy: false,
+        };
+        let dark = self.prefs.is_dark();
+        if let Some(v) = &mut self.tabs[idx].rust {
+            v.set_zoom(zoom);
+            v.load(hwnd, from, go, o, dark);
+        }
+        self.push_state();
+    }
+
+    /// Open `url` with WebView2, whatever the setting says.
+    fn load_webview(&mut self, idx: usize, url: &str) {
+        let Some(t) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        if !t.rust_on && !matches!(t.side, Side::Back(0)) {
+            t.rust = None;
+            t.side = Side::Nowhere;
+        }
+        self.leave_rust(idx);
+        let Some(wv) = self.tabs[idx].webview.clone() else {
+            self.tabs[idx].wants = Some(url.to_string());
+            self.tabs[idx].url = url.to_string();
+            self.need_view(idx);
             return;
         };
         self.tabs[idx].wants = Some(url.to_string());
@@ -1412,6 +1638,213 @@ impl App {
             self.tabs[idx].id,
             hr.is_ok()
         ));
+    }
+
+    /// Load a page again that the Rust engine showed before, `step` from the
+    /// current one.
+    fn rust_step(&mut self, idx: usize, step: isize) -> bool {
+        let url = self.tabs[idx].rust.as_ref().and_then(|v| v.url(step));
+        let Some(url) = url.map(str::to_string) else {
+            return false;
+        };
+        self.load_rust(idx, &url, Go::Step(step));
+        true
+    }
+
+    /// Back or forward in the active tab, through the pages of both engines.
+    fn go(&mut self, back: bool) {
+        let idx = self.active;
+        let Some(t) = self.tabs.get(idx) else { return };
+        if t.rust_on {
+            if !self.rust_step(idx, if back { -1 } else { 1 })
+                && back
+                && has_webview(&self.tabs[idx])
+            {
+                self.leave_rust(idx);
+                self.tabs[idx].side = Side::Forward;
+                self.restore_address(idx);
+                if self.tabs[idx].is_new_tab {
+                    self.show_new_tab(idx);
+                } else if let Some(wv) = self.tabs[idx].webview.clone() {
+                    let mut p = PWSTR::null();
+                    if unsafe { wv.DocumentTitle(&mut p) }.is_ok() {
+                        let title = unsafe { webview::take(p) };
+                        self.on_title(self.tabs[idx].id, title);
+                    }
+                }
+                self.focus_active_tab();
+            }
+        } else if matches!(
+            (t.side, back),
+            (Side::Back(_), true) | (Side::Forward, false)
+        ) {
+            self.rust_step(idx, 0);
+            self.focus_active_tab();
+        } else {
+            self.with_active(|wv| unsafe {
+                let _ = if back { wv.GoBack() } else { wv.GoForward() };
+            });
+        }
+        self.push_state();
+    }
+
+    /// Open pages with `engine` from now on, beginning with this one.
+    fn set_engine(&mut self, engine: &str) {
+        if self.prefs.render_engine != engine
+            && self.prefs.set_json("render_engine", &json!(engine))
+        {
+            let _ = self.prefs.save();
+            self.apply_pref_side_effects("render_engine");
+        }
+        let on = self.tabs.get(self.active).map(|t| t.rust_on);
+        if on == Some(engine != "rust") {
+            self.switch_page();
+        }
+        self.push_state();
+    }
+
+    /// Show the page of the active tab with the other engine.
+    fn switch_page(&mut self) {
+        let idx = self.active;
+        let Some(t) = self.tabs.get(idx).filter(|t| is_web_url(&t.url)) else {
+            return;
+        };
+        let url = t.url.clone();
+        if t.rust_on {
+            self.load_webview(idx, &url);
+        } else if self.wants_rust(&url) {
+            self.load_rust(idx, &url, Go::New);
+        }
+        self.focus_active_tab();
+        self.push_state();
+    }
+
+    pub fn on_rust_act(&mut self, id: u64, act: Act) {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id && t.rust_on) else {
+            return;
+        };
+        match act {
+            Act::Open(url) => {
+                let page = |u: &str| u.split('#').next().unwrap_or(u).to_string();
+                let t = &mut self.tabs[idx];
+                match url.split_once('#') {
+                    Some((to, name)) if to == page(&t.url) && !t.failed => {
+                        if let Some(v) = &mut t.rust {
+                            v.jump(name);
+                            v.set_url(&url);
+                        }
+                        t.url = url;
+                        self.push_state();
+                    }
+                    _ => self.load_in(idx, &url),
+                }
+            }
+            Act::OpenBehind(url) => self.open_behind(id, url),
+            Act::Switch => self.switch_page(),
+            Act::Back => self.go(true),
+            Act::Reload => self.reload_active(),
+        }
+    }
+
+    fn on_rust_events(&mut self) {
+        use peramban_engine::page::Event;
+        let mut news = false;
+        for (id, load, event) in rustview::take_events() {
+            let Some(idx) = self.tabs.iter().position(|t| {
+                t.id == id && t.rust_on && t.rust.as_ref().is_some_and(|v| v.is_current(load))
+            }) else {
+                continue;
+            };
+            let t = &mut self.tabs[idx];
+            let Some(v) = &mut t.rust else { continue };
+            news |= !matches!(
+                event,
+                Event::Frame(..) | Event::Bar(..) | Event::Picture(..)
+            );
+            match event {
+                Event::Picture(n, p) => v.picture(n, p),
+                Event::Frame(n, p) => v.film(n, p),
+                Event::Bar(n, b) => v.bar(n, b),
+                Event::Sound(on) => t.rust_sound = on,
+                Event::Address(url) => {
+                    v.set_url(&url);
+                    t.url = url;
+                    self.apply_site_zoom(id);
+                }
+                Event::Scene(scene, done) => {
+                    let title = match scene.title.as_str() {
+                        "" => t.title.clone(),
+                        title => title.to_string(),
+                    };
+                    v.set_scene(scene, done);
+                    let first = std::mem::replace(&mut t.loading, !done) && done;
+                    self.set_page_title(id, title);
+                    if first {
+                        self.trace(&format!("tab {id} rust engine done"));
+                        self.remember_visit(idx, false);
+                        self.persist_session();
+                    }
+                }
+                Event::Go(from, true) => self.open_from(id, from.url, None),
+                Event::Go(from, false) => {
+                    if self.wants_rust(&from.url) {
+                        self.start_rust(idx, &from, Go::New);
+                    } else {
+                        self.load_in(idx, &from.url);
+                    }
+                }
+                Event::Scroll(x, y) => v.scrolled(x, y),
+                Event::Typing(on) => v.set_typing(on),
+                Event::Choose(node, x, y, list, now) => v.choose((node, x, y, list, now)),
+                Event::History(n) if idx == self.active => self.go(n < 0),
+                Event::History(_) => {}
+                Event::Copy(text) => {
+                    passwords::copy(self.hwnd, &text);
+                }
+                Event::Better if peramban_engine::page::try_all() => {}
+                // A video, for example.
+                Event::Better => {
+                    let url = t.url.clone();
+                    // A page that was never shown is no step to go back to.
+                    let gone = !v.has_scene() && !v.drop_current();
+                    self.trace(&format!("tab {id} goes on with webview2: {url}"));
+                    self.load_webview(idx, &url);
+                    if gone {
+                        self.tabs[idx].side = Side::Nowhere;
+                    }
+                }
+                // A download or a PDF, for example.
+                Event::Other(url) => {
+                    let more = v.drop_current();
+                    self.load_webview(idx, &url);
+                    if !more {
+                        self.tabs[idx].side = Side::Nowhere;
+                    }
+                }
+                Event::Failed(url, why) => {
+                    let html = pages::error_html(
+                        "This site can\u{2019}t be reached",
+                        &url,
+                        &why,
+                        &self.prefs.palette(),
+                    );
+                    v.show_own(html, &url);
+                    t.url = url;
+                    t.failed = true;
+                    t.loading = false;
+                    self.trace(&format!("tab {id} rust engine failed: {why}"));
+                }
+            }
+        }
+        // Not for every frame of a video.
+        if news {
+            self.push_state();
+        }
+    }
+
+    pub fn zoom_by(&mut self, by: f64) {
+        let base = self.tabs.get(self.active).map_or(1.0, |t| t.zoom);
+        self.set_zoom(base + by);
     }
 
     /// A cancelled navigation leaves the tab on about:blank. Re-issue the
@@ -1434,16 +1867,31 @@ impl App {
         if target.is_empty() {
             self.show_new_tab(idx);
         } else {
-            self.load_in(idx, &target);
+            if let t @ Side::Back(_) = &mut self.tabs[idx].side {
+                *t = Side::Back(0);
+            }
+            self.load_wanted(idx, &target);
+        }
+    }
+
+    /// What WebView2 was asked to show, also when new pages go to the other
+    /// engine by now.
+    fn load_wanted(&mut self, idx: usize, url: &str) {
+        if url.starts_with(INTERNAL) {
+            self.load_in(idx, url);
+        } else {
+            self.load_webview(idx, url);
         }
     }
 
     fn reload_active(&mut self) {
         let idx = self.active;
         let Some(t) = self.tabs.get(idx) else { return };
-        if t.failed {
+        if t.rust_on {
+            self.rust_step(idx, 0);
+        } else if t.failed {
             let url = t.url.clone();
-            self.load_in(idx, &url);
+            self.load_webview(idx, &url);
         } else if let Some(wv) = &t.webview {
             unsafe {
                 let _ = wv.Reload();
@@ -1455,6 +1903,11 @@ impl App {
     fn stop_active(&mut self) {
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.stopped = true;
+            if let Some(v) = t.rust.as_ref().filter(|_| t.rust_on) {
+                v.stop();
+                t.loading = false;
+                return self.push_state();
+            }
         }
         self.with_active(|wv| unsafe {
             let _ = wv.Stop();
@@ -1481,13 +1934,13 @@ impl App {
     }
 
     pub fn navigate_active(&mut self, input: &str) {
-        let url = rc_core::normalize_with(input, &self.prefs.template_for(&self.prefs.engine));
+        let url = rc_core::normalize_with(input, &self.search().2);
         if url.is_empty() {
             return;
         }
         let idx = self.active;
         if let Some(t) = self.tabs.get(idx) {
-            if t.webview.is_none() {
+            if t.webview.is_none() && !self.wants_rust(&url) && t.asked {
                 if let Some(t) = self.tabs.get_mut(idx) {
                     t.wants = Some(url);
                 }
@@ -1495,7 +1948,15 @@ impl App {
             }
         }
         self.load_in(idx, &url);
+        if self.tabs[idx].rust_on {
+            self.focus_active_tab();
+        }
         self.push_state();
+    }
+
+    /// The webview of this tab is hidden; what it still reports does not count.
+    fn is_hidden_side(&self, id: u64) -> bool {
+        self.tabs.iter().any(|t| t.id == id && t.rust_on)
     }
 
     fn on_nav_starting(&mut self, id: u64, nav_id: u64, uri: String, allowed: bool) {
@@ -1510,7 +1971,20 @@ impl App {
             }
             return;
         }
+        if self.is_hidden_side(id) {
+            return;
+        }
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            match t.side {
+                Side::Back(0) => t.side = Side::Back(nav_id),
+                Side::Back(n) if n == nav_id => {}
+                // Going on from the front page, or showing it again.
+                Side::Forward if is_own_address(&uri) => {}
+                _ => {
+                    t.side = Side::Nowhere;
+                    t.rust = None;
+                }
+            }
             t.loading = true;
             t.nav_id = nav_id;
             t.stopped = false;
@@ -1532,6 +2006,9 @@ impl App {
     }
 
     fn on_source(&mut self, id: u64, uri: String) {
+        if self.is_hidden_side(id) {
+            return;
+        }
         if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
             let t = &mut self.tabs[idx];
             if !is_own_address(&uri) {
@@ -1549,6 +2026,12 @@ impl App {
     }
 
     fn on_title(&mut self, id: u64, title: String) {
+        if !self.is_hidden_side(id) {
+            self.set_page_title(id, title);
+        }
+    }
+
+    fn set_page_title(&mut self, id: u64, title: String) {
         let mut active_title = None;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.title = title;
@@ -1581,7 +2064,7 @@ impl App {
             return;
         };
         // The initial about:blank, or a load replaced by a newer one.
-        if self.tabs[idx].nav_id != nav_id {
+        if self.tabs[idx].nav_id != nav_id || self.tabs[idx].rust_on {
             return;
         }
         self.tabs[idx].loading = false;
@@ -1602,7 +2085,10 @@ impl App {
         } else {
             self.tabs[idx].wants = None;
             let url = self.tabs[idx].url.clone();
-            if canceled || downloaded {
+            if (canceled || downloaded) && matches!(self.tabs[idx].side, Side::Back(_)) {
+                // A download started from a page of the Rust engine.
+                self.rust_step(idx, 0);
+            } else if canceled || downloaded {
                 self.restore_address(idx);
             } else if !url.is_empty() {
                 let html = pages::error_html(
@@ -1718,6 +2204,9 @@ impl App {
             return;
         };
         let t = &mut self.tabs[idx];
+        if t.rust_on {
+            return;
+        }
         t.loading = false;
         t.wants = None;
         t.title = "Page crashed".to_string();
@@ -1768,6 +2257,12 @@ impl App {
             t.popup = None;
             t.loading = false;
             t.retries = 0;
+            t.asked = false;
+            if t.rust_on {
+                // Through the VPN from now on, if that is why.
+                self.rust_step(idx, 0);
+                continue;
+            }
             t.wants = Some(t.url.clone());
             let (id, in_private) = (t.id, t.in_private);
             self.create_tab_view(id, in_private);
@@ -1779,7 +2274,7 @@ impl App {
     /// Together this is the Chrome-style tab memory saver.
     fn sync_tab_memory(&mut self) {
         for i in 0..self.tabs.len() {
-            if i != self.active {
+            if i != self.active || self.tabs[i].rust_on {
                 self.suspend_tab(i);
                 continue;
             }
@@ -1810,7 +2305,8 @@ impl App {
         unsafe {
             let _ = ctrl.SetIsVisible(false);
             let has_popup = self.tabs.iter().any(|t| t.opener == Some(tab.id));
-            if tab.loading || tab.wants.is_some() || tab.is_playing() || has_popup {
+            if tab.loading || tab.wants.is_some() || (tab.is_playing() && !tab.rust_on) || has_popup
+            {
                 return;
             }
             if let Ok(w19) = wv.cast::<ICoreWebView2_19>() {
@@ -1845,8 +2341,12 @@ impl App {
             return;
         };
         let tab = self.tabs.remove(idx);
+        let focused = tab.rust.as_ref().is_some_and(|v| v.has_focus());
         if !tab.url.is_empty() && !tab.incognito {
             self.session.push_closed(&tab.url);
+        }
+        if tab.incognito && !self.tabs.iter().any(|t| t.incognito) {
+            self.jars[1].clear();
         }
         if let Some(c) = &tab.controller {
             unsafe {
@@ -1863,6 +2363,9 @@ impl App {
             }
             let id = self.tabs[self.active].id;
             self.activate(id);
+            if focused {
+                self.focus_active_tab();
+            }
         }
         self.persist_session();
         self.push_state();
@@ -1904,6 +2407,9 @@ impl App {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             if t.zoom != z {
                 t.zoom = z;
+                if let Some(v) = &t.rust {
+                    v.set_zoom(z);
+                }
                 if let Some(c) = &t.controller {
                     unsafe {
                         let _ = c.SetZoomFactor(z);
@@ -1919,6 +2425,9 @@ impl App {
         let _ = self.prefs.save();
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.zoom = z;
+            if let Some(v) = &t.rust {
+                v.set_zoom(z);
+            }
             if !t.incognito {
                 rc_core::filter::remember_zoom(&mut self.zooms, &t.url, z);
                 let _ = rc_core::filter::save_zooms(&self.zooms);
@@ -1937,6 +2446,12 @@ impl App {
     /// `back`: `None` starts a new search, otherwise step to the next or
     /// previous match.
     fn find(&mut self, text: String, back: Option<bool>) {
+        if let Some(v) = self.active_rust() {
+            let (count, index) = v.find(&text, back);
+            self.find_last = text;
+            self.on_find_result(count, index);
+            return;
+        }
         let Some(wv) = self.tabs.get(self.active).and_then(|t| t.webview.clone()) else {
             return;
         };
@@ -1957,6 +2472,11 @@ impl App {
         }
     }
 
+    fn active_rust(&self) -> Option<&rustview::View> {
+        let t = self.tabs.get(self.active).filter(|t| t.rust_on)?;
+        t.rust.as_ref()
+    }
+
     fn on_find_result(&mut self, count: i32, index: i32) {
         self.find_count = count;
         self.find_index = index;
@@ -1968,6 +2488,9 @@ impl App {
         self.find_count = 0;
         self.find_index = 0;
         self.find_last.clear();
+        if let Some(v) = self.active_rust() {
+            v.find("", None);
+        }
         if let Some(wv) = self.tabs.get(self.active).and_then(|t| t.webview.clone()) {
             unsafe {
                 let _ = wv.ExecuteScript(
@@ -2106,6 +2629,7 @@ impl App {
         if on("cookies") {
             kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0;
             self.cookies.clear();
+            self.jars.iter().for_each(|j| j.clear());
         }
         if on("cache") {
             kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0;
@@ -2344,6 +2868,9 @@ impl App {
                 if let Some(ch) = &self.chrome {
                     privacy::configure(&ch.webview, &self.prefs, true);
                 }
+                for v in self.tabs.iter().filter_map(|t| t.rust.as_ref()) {
+                    v.set_dark(self.prefs.is_dark());
+                }
             }
             "force_dark" | "antifp" | "strict" | "block_ads" | "block_trackers" => {
                 for idx in 0..self.tabs.len() {
@@ -2363,6 +2890,9 @@ impl App {
                         }
                     }
                     self.reinstall_scripts(idx);
+                    if self.tabs[idx].rust_on && key.starts_with("block_") {
+                        self.rust_step(idx, 0);
+                    }
                     if let Some(wv) = self.tabs[idx].webview.clone() {
                         unsafe {
                             let _ = wv.Reload();
@@ -2370,7 +2900,7 @@ impl App {
                     }
                 }
             }
-            "engine" => {
+            "engine" | "render_engine" => {
                 for idx in 0..self.tabs.len() {
                     if self.tabs[idx].is_new_tab && self.tabs[idx].title == "New Tab" {
                         self.show_new_tab(idx);
@@ -2585,6 +3115,16 @@ impl App {
                     b = bb.as_bool();
                     f = ff.as_bool();
                 }
+                match t.side {
+                    _ if t.rust_on => {
+                        let has = |n| t.rust.as_ref().is_some_and(|v| v.url(n).is_some());
+                        b = has(-1) || has_webview(t);
+                        f = has(1);
+                    }
+                    Side::Back(_) => b = true,
+                    Side::Forward => f = true,
+                    Side::Nowhere => {}
+                }
                 (b, f, t.loading)
             }
             None => (false, false, false),
@@ -2645,11 +3185,18 @@ impl App {
             .map(|(i, r)| json!({ "index": i, "host": r.host, "kind": r.kind, "allow": r.allow }))
             .collect();
 
-        let engine_label = self.prefs.engine_label();
+        let engine_label = self.search().1;
+        // Which engine shows this page, or will show the next one.
+        let shown_by = match active {
+            Some(t) if !t.is_new_tab => t.rust_on,
+            _ => self.rust_mode(),
+        };
+        let shown_by = if shown_by { "rust" } else { "webview" };
 
         json!({
             "tabs": tabs,
             "engine_label": engine_label,
+            "shown_by": shown_by,
             "url": url,
             "can_back": can_back,
             "can_forward": can_forward,
@@ -2669,6 +3216,7 @@ impl App {
                 "antifp": self.prefs.antifp,
                 "strict": self.prefs.strict,
                 "keep_session": self.prefs.keep_session,
+                "render_engine": self.prefs.render_engine,
                 "show_bookmarks": self.prefs.show_bookmarks,
                 "engine": self.prefs.engine,
                 "zoom": active.map_or(self.prefs.zoom, |t| t.zoom),
@@ -2706,7 +3254,7 @@ impl App {
                     "update": matches!(offer, Offer::Update(_)),
                 })),
                 // The logins for the page that is open.
-                "here": active.and_then(|t| passwords::origin_of(&t.url)).map(|o| {
+                "here": active.filter(|t| !t.rust_on).and_then(|t| passwords::origin_of(&t.url)).map(|o| {
                     self.vault.for_origin(&o).iter()
                         .map(|l| json!({ "id": l.id, "user": l.user }))
                         .collect::<Vec<_>>()
@@ -2846,12 +3394,10 @@ impl App {
                     self.cancel_download(id);
                 }
             }
-            "back" => self.with_active(|wv| unsafe {
-                let _ = wv.GoBack();
-            }),
-            "forward" => self.with_active(|wv| unsafe {
-                let _ = wv.GoForward();
-            }),
+            "back" => self.go(true),
+            "forward" => self.go(false),
+            "switchpage" => self.switch_page(),
+            "setengine" => self.set_engine(msg.text.as_deref().unwrap_or("")),
             "reload" => self.reload_active(),
             "stop" => self.stop_active(),
             "home" => {
@@ -3393,7 +3939,12 @@ impl App {
             }
         }
         if done {
-            self.gathered();
+            // Not from here: this is a callback of a webview that is going to be
+            // closed, which a sleeping one does not survive.
+            let id = WPARAM(self.deadline_id);
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_RESTART_ENGINE, id, LPARAM(0));
+            }
         }
     }
 
@@ -3800,6 +4351,7 @@ impl App {
     fn end_identity(&mut self) -> Vec<ICoreWebView2Profile2> {
         self.cookies.clear();
         self.incognito_used = false;
+        self.jars.iter().for_each(|j| j.clear());
         // A new identity means a new canvas key as well as fresh storage.
         self.seed.rotate();
         // Take the profiles while the webviews still exist, then close every
@@ -3980,15 +4532,11 @@ impl App {
             }
         }
         if alt && vk == LEFT {
-            self.with_active(|wv| unsafe {
-                let _ = wv.GoBack();
-            });
+            self.go(true);
             return true;
         }
         if alt && vk == RIGHT {
-            self.with_active(|wv| unsafe {
-                let _ = wv.GoForward();
-            });
+            self.go(false);
             return true;
         }
         false
@@ -4040,7 +4588,13 @@ impl App {
             right: w,
             bottom: h,
         };
-        for t in &self.tabs {
+        let mut lost_focus = false;
+        for (i, t) in self.tabs.iter().enumerate() {
+            if let Some(v) = &t.rust {
+                let on = i == self.active && t.rust_on;
+                lost_focus |= !on && v.has_focus();
+                v.place(on.then_some(content));
+            }
             if let Some(c) = &t.controller {
                 webview::set_rasterization(c, scale);
                 // SAFETY: same apartment and thread as the controller above.
@@ -4101,6 +4655,10 @@ impl App {
         }
         // New webviews are created on top of their siblings.
         titlebar::layout(self.hwnd);
+        // Or the keyboard would go to a window that is not there any more.
+        if lost_focus {
+            self.focus_active_tab();
+        }
     }
 
     fn on_dpi_changed(&mut self, suggested: Option<RECT>) {
@@ -4135,12 +4693,124 @@ impl App {
     }
 }
 
+/// Whether the page `site` may not load `uri`, given the (ads, trackers) settings.
+fn is_blocked(
+    filters: &rc_core::filter::FilterList,
+    shields: &[rc_core::filter::SiteShield],
+    site: Option<&str>,
+    uri: &str,
+    (ads, trackers): (bool, bool),
+) -> bool {
+    // The page itself, as opposed to something the page loads.
+    if (!ads && !trackers) || site == Some(uri) {
+        return false;
+    }
+    let site_host = site.and_then(rc_core::features::host_of);
+    let target_host = rc_core::features::host_of(uri);
+    let third = target_host
+        .as_deref()
+        .zip(site_host.as_deref())
+        .map(|(a, b)| rc_core::filter::is_third_party(a, b));
+    rc_core::filter::should_block(
+        filters,
+        shields,
+        uri,
+        site_host.as_deref(),
+        third,
+        ads,
+        trackers,
+    )
+}
+
+/// A key pressed in a page of the Rust engine. `true` when it was a shortcut.
+pub fn shortcut(vk: u32) -> bool {
+    with_app_value(|a| a.on_key(vk)).unwrap_or(false)
+}
+
 /// Run `f` now and return its result; `None` while the app is busy.
 fn with_app_value<T, F: FnOnce(&mut App) -> T>(f: F) -> Option<T> {
     let app = APP.with(|c| c.borrow().clone())?;
     let out = app.try_borrow_mut().ok().map(|mut a| f(&mut a));
     run_pending(&app);
     out
+}
+
+/// Sites that only work with Chromium: video, with or without copy protection,
+/// and accounts that turn away browsers they do not know.
+fn needs_chromium(host: &str) -> bool {
+    const SITES: &[&str] = &[
+        // Video and music
+        "youtube.com",
+        "youtu.be",
+        "youtube-nocookie.com",
+        "netflix.com",
+        "primevideo.com",
+        "disneyplus.com",
+        "hotstar.com",
+        "max.com",
+        "hbomax.com",
+        "hulu.com",
+        "tv.apple.com",
+        "music.apple.com",
+        "crunchyroll.com",
+        "vidio.com",
+        "viu.com",
+        "wetv.vip",
+        "iq.com",
+        "iqiyi.com",
+        "visionplus.id",
+        "rctiplus.com",
+        "maxstream.tv",
+        "catchplay.com",
+        "mola.tv",
+        "bstation.tv",
+        "bilibili.tv",
+        "bilibili.com",
+        "vimeo.com",
+        "dailymotion.com",
+        "twitch.tv",
+        "kick.com",
+        "tiktok.com",
+        "spotify.com",
+        "soundcloud.com",
+        "joox.com",
+        "20.detik.com",
+        // Accounts, mail and apps
+        "accounts.google.com",
+        "mail.google.com",
+        "gmail.com",
+        "drive.google.com",
+        "docs.google.com",
+        "meet.google.com",
+        "maps.google.com",
+        "calendar.google.com",
+        "photos.google.com",
+        "login.microsoftonline.com",
+        "login.live.com",
+        "outlook.live.com",
+        "outlook.office.com",
+        "teams.microsoft.com",
+        "web.whatsapp.com",
+        "web.telegram.org",
+        "instagram.com",
+        "facebook.com",
+        "x.com",
+        "twitter.com",
+        "discord.com",
+        "zoom.us",
+        "figma.com",
+        "canva.com",
+    ];
+    let host = host.trim_end_matches('.');
+    SITES.iter().any(|s| {
+        host.strip_suffix(s)
+            .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+    })
+}
+
+/// Back from the first page of the Rust engine leads somewhere.
+fn has_webview(t: &Tab) -> bool {
+    t.webview.is_some()
 }
 
 /// Prefix of the addresses of our own pages.
@@ -4544,6 +5214,10 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             clear_chosen_data();
             LRESULT(0)
         }
+        WM_RUST => {
+            with_app(App::on_rust_events);
+            LRESULT(0)
+        }
         WM_VPN => {
             with_app(|a| a.push_state());
             LRESULT(0)
@@ -4581,7 +5255,10 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
 }
 
 impl App {
-    fn focus_active_tab(&mut self) {
+    fn focus_active_tab(&self) {
+        if let Some(v) = self.active_rust() {
+            return v.focus();
+        }
         if let Some(c) = self
             .tabs
             .get(self.active)
@@ -4677,6 +5354,21 @@ fn watch_passwords(wv: &ICoreWebView2, id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_and_accounts_open_with_chromium() {
+        for h in ["youtube.com", "www.netflix.com", "mail.google.com", "x.com"] {
+            assert!(needs_chromium(h), "{h}");
+        }
+        for h in [
+            "www.detik.com",
+            "netflix.com.evil.test",
+            "fox.com",
+            "google.com",
+        ] {
+            assert!(!needs_chromium(h), "{h}");
+        }
+    }
 
     #[test]
     fn own_pages_never_look_like_addresses() {

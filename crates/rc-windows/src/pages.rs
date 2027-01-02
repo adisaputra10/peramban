@@ -26,7 +26,12 @@ fn js(s: &str) -> String {
         .replace('<', "\\u003c")
 }
 
+/// Where the switch on the front page "navigates" to. `.invalid` never exists,
+/// and only a tab that shows the front page is listened to.
+pub const SWITCH: &str = "https://peramban.invalid/engine/";
+
 pub fn new_tab_html(
+    rust: bool,
     engine: &str,
     label: &str,
     template: &str,
@@ -61,12 +66,20 @@ input:hover,input:focus{{box-shadow:0 1px 6px rgba(32,33,36,.28);border-color:rg
 button{{background:{btn_bg};border:1px solid {btn_bg};border-radius:4px;color:{btn_fg};font-size:14px;
 padding:10px 18px;cursor:pointer}}
 button:hover{{box-shadow:0 1px 1px rgba(0,0,0,.1);border-color:{field_border}}}
+.engine{{margin-top:44px;display:flex;border:1px solid {field_border};border-radius:20px;overflow:hidden}}
+.engine button{{border:0;border-radius:0;background:transparent;color:{fg};padding:9px 18px;font-size:13px}}
+.engine button[aria-pressed=true]{{background:#0b4f57;color:#fff;font-weight:700}}
+.engine button:focus-visible{{outline:2px solid #1a73e8;outline-offset:-3px}}
+.note{{min-height:34px;margin:12px 20px 0;font-size:12px;line-height:1.5;color:{foot};text-align:center;max-width:460px}}
 .foot{{position:fixed;bottom:20px;font-size:12px;color:{foot}}}
 a{{color:#1a73e8;text-decoration:none}}
 </style></head><body>
 {logo}
 <form id="f"><input id="q" autofocus placeholder="Search {label}" autocomplete="off"></form>
 <div class="btns"><button id="sb">{search_label}</button>{lucky}</div>
+<div class="engine" role="group" aria-label="Engine">
+<button data-engine="webview" aria-pressed="{webview_on}">Existing engine</button><button data-engine="rust" aria-pressed="{rust_on}">Rust engine (experimental)</button></div>
+<p class="note">{note}</p>
 <div class="foot">Peramban Web v{version} &middot; <a href="https://github.com/adisaputra10/peramban">github</a></div>
 <script>
 const TEMPLATE = {template_json};
@@ -84,6 +97,9 @@ document.getElementById('sb').addEventListener('click', () => {{
   if (!v) return;
   go(TEMPLATE.replace('{{q}}', encodeURIComponent(v)));
 }});
+for (const b of document.querySelectorAll('[data-engine]')) b.addEventListener('click', () => {{
+  if (b.getAttribute('aria-pressed') !== 'true') go({switch_json} + b.dataset.engine);
+}});
 document.getElementById('lucky')?.addEventListener('click', () => {{
   const v = q.value.trim();
   go(v ? ROOT + '/search?q=' + encodeURIComponent(v) : ROOT);
@@ -91,6 +107,14 @@ document.getElementById('lucky')?.addEventListener('click', () => {{
 </script>
 </body></html>"#,
         version = env!("CARGO_PKG_VERSION"),
+        webview_on = !rust,
+        rust_on = rust,
+        switch_json = js(SWITCH),
+        note = if rust {
+            "For testing with news and simple websites. YouTube, Netflix, Gmail and the like open with the existing engine. Searches use DuckDuckGo."
+        } else {
+            ""
+        },
         label = esc(label),
         lucky = if engine == "google" {
             r#"<button id="lucky">I'm Feeling Lucky</button>"#
@@ -205,6 +229,7 @@ mod tests {
     fn new_tab_page_uses_a_custom_engine_safely() {
         let palette = rc_core::themes::resolve("light").palette;
         let html = new_tab_html(
+            false,
             "custom-x",
             "<b>Mine",
             "https://s.test/</script>?q={q}",

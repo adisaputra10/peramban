@@ -83,6 +83,9 @@ pub struct Prefs {
     /// Days to keep the history of a Standard Session, at most 30; 0 keeps none
     /// (Windows shell only).
     pub history_days: u32,
+    /// Which engine shows websites: "webview" or "rust", the experimental one
+    /// in `peramban-engine` (Windows shell only).
+    pub render_engine: String,
 }
 
 impl Default for Prefs {
@@ -107,6 +110,7 @@ impl Default for Prefs {
             tabs_in_titlebar: true,
             offer_passwords: true,
             history_days: crate::history::MAX_DAYS,
+            render_engine: "webview".to_string(),
         }
     }
 }
@@ -263,6 +267,10 @@ impl Prefs {
             "history_days" => match value.as_u64() {
                 Some(d) => self.history_days = d.min(crate::history::MAX_DAYS.into()) as u32,
                 None => changed = false,
+            },
+            "render_engine" => match value.as_str() {
+                Some(v @ ("webview" | "rust")) => self.render_engine = v.to_string(),
+                _ => changed = false,
             },
             "zoom" => self.zoom = value.as_f64().unwrap_or(self.zoom).clamp(0.25, 5.0),
             _ => changed = false,

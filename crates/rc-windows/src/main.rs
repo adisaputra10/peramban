@@ -14,6 +14,7 @@ mod extensions;
 mod pages;
 mod passwords;
 mod privacy;
+mod rustview;
 mod titlebar;
 mod vpn;
 mod webview;
@@ -32,6 +33,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 fn main() {
+    rustview::serve();
     // First thing in the process: the startup measurement is relative to this.
     let _ = app::STARTUP.set(std::time::Instant::now());
     unsafe {
