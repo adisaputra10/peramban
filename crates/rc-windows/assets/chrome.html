@@ -225,9 +225,18 @@
   #panel-downloads { top: 74px; right: 8px; width: 420px; max-height: 70vh; overflow: auto; }
   #panel-closed { top: 74px; right: 8px; width: 460px; max-height: 70vh; overflow: auto; }
   #tabsearch { top: 74px; left: 50%; transform: translateX(-50%); width: 540px; }
-  .dl { display: flex; align-items: center; gap: 10px; padding: 10px 18px; border-top: 1px solid var(--sep); font-size: 12px; color: var(--menu-fg); }
+  .dl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 18px; border-top: 1px solid var(--sep); font-size: 12px; color: var(--menu-fg); }
+  .dl .bar { flex: 0 0 100%; height: 4px; border-radius: 2px; background: var(--sep); overflow: hidden; }
+  .dl .bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--accent); transition: width .2s; }
+  .dl .bar.unknown i { width: 30%; animation: dl-slide 1.4s ease-in-out infinite alternate; }
+  @keyframes dl-slide { from { margin-left: 0; } to { margin-left: 70%; } }
+  #dl-btn { width: auto; min-width: 28px; flex: none; gap: 5px; padding: 0 6px; border-radius: 14px; font-size: 11px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #dl-btn.busy, #dl-btn.fresh { color: var(--accent); }
+  #dl-ring { transform: rotate(-90deg); transform-origin: 50% 50%; }
+  #dl-btn.unknown #dl-ring { animation: dl-spin 1.2s linear infinite; }
+  @keyframes dl-spin { to { transform: rotate(270deg); } }
   .dl .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dl .meta { color: var(--btn-fg); font-variant-numeric: tabular-nums; }
+  .dl .meta { flex: 0 0 100%; color: var(--btn-fg); font-variant-numeric: tabular-nums; }
   .empty { padding: 16px 18px; color: var(--btn-fg); font-size: 12px; }
 
   #toast {
@@ -270,6 +279,10 @@
     </button>
     <button class="tb hidden" id="pw-btn" title="Fill in a saved password" aria-label="Fill in a saved password">
       <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="5.2" cy="10.8" r="2.9" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7.3 8.7L13 3M10.6 5.4l2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    </button>
+    <button class="tb hidden" id="dl-btn">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><g id="dl-rings" stroke-width="1.8"><circle cx="10" cy="10" r="8.6" opacity=".25"/><circle id="dl-ring" cx="10" cy="10" r="8.6" pathLength="100" stroke-dasharray="0 100"/></g><path d="M10 5.6v6.2M7.4 9.4l2.6 2.6 2.6-2.6M7 14h6" stroke-width="1.4"/></svg>
+      <span id="dl-pct"></span>
     </button>
     <button class="tb" id="session-btn"></button>
     <button class="tb hidden" id="vpn-btn" title="VPN is connected">VPN</button>
@@ -540,7 +553,6 @@
 
   let state = null;
   let lastHeight = 0;
-  let lastDl = {};
   let lastNotice = null;
   let menuOpen = false;
   let tsSel = 0;
@@ -996,52 +1008,115 @@
     }
   }
 
+  const dlRows = new Map(); // id -> the row, updated in place so its buttons stay clickable
+  let dlList = [], dlFresh = false, dlTimer = null;
+
+  function size(n) {
+    if (n < 1024) return n + " B";
+    let u = -1;
+    do { n /= 1024; u++; } while (n >= 1000 && u < 3);
+    return n.toFixed(n < 10 ? 1 : 0) + " " + ["KB", "MB", "GB", "TB"][u];
+  }
+  function timeLeft(s) {
+    if (s < 60) return Math.max(1, Math.ceil(s)) + " s left";
+    if (s < 3600) return Math.ceil(s / 60) + " min left";
+    return Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min left";
+  }
+  const percent = (got, total) => Math.min(100, Math.floor((got / total) * 100));
+  /** Bytes a second over the last few seconds, or -1 while it is too early to say. */
+  function speed(r) {
+    const now = performance.now();
+    while (r.seen.length > 1 && now - r.seen[1][0] > 5000) r.seen.shift();
+    const [t, n] = r.seen[0];
+    return now - t < 900 ? -1 : (r.seen[r.seen.length - 1][1] - n) / ((now - t) / 1000);
+  }
+
+  function dlRow(d) {
+    const row = document.createElement("div");
+    row.className = "dl";
+    row.innerHTML = '<div class="name"></div><button class="link stop">Cancel</button><button class="link show">Show</button><div class="bar"><i></i></div><div class="meta"></div>';
+    row.querySelector(".name").textContent = d.name;
+    row.querySelector(".name").title = d.path;
+    row.querySelector(".stop").addEventListener("click", () => post({ cmd: "canceldownload", id: d.id }));
+    row.querySelector(".show").addEventListener("click", () => post({ cmd: "reveal", id: d.id }));
+    return { row, seen: [[performance.now(), d.received]], state: d.state };
+  }
+
+  function drawDownload(d, r) {
+    const q = (c) => r.row.querySelector(c), busy = d.state === "progressing";
+    q(".stop").classList.toggle("hidden", !busy);
+    q(".show").classList.toggle("hidden", d.state !== "completed");
+    q(".bar").classList.toggle("hidden", !busy);
+    q(".bar").classList.toggle("unknown", !(d.total > 0));
+    let text = { completed: "Done · " + size(d.received), canceled: "Canceled", interrupted: "Failed" }[d.state] || "";
+    if (busy) {
+      const v = speed(r), parts = [size(d.received)];
+      if (d.total > 0) {
+        q(".bar i").style.width = percent(d.received, d.total) + "%";
+        parts[0] = percent(d.received, d.total) + "% · " + size(d.received) + " of " + size(d.total);
+      }
+      if (v > 0) parts.push(size(Math.round(v)) + "/s");
+      else if (v === 0) parts.push("waiting for the server");
+      if (v > 0 && d.total > 0) parts.push(timeLeft((d.total - d.received) / v));
+      text = parts.join(" · ");
+    }
+    q(".meta").textContent = text;
+  }
+
+  function drawDownloads() {
+    for (const d of dlList) drawDownload(d, dlRows.get(d.id));
+    const busy = dlList.filter((d) => d.state === "progressing");
+    const known = busy.length > 0 && busy.every((d) => d.total > 0);
+    const sum = (k) => busy.reduce((n, d) => n + d[k], 0);
+    const pct = known ? percent(sum("received"), sum("total")) : 0;
+    const btn = $("dl-btn");
+    btn.classList.toggle("hidden", !dlList.length);
+    btn.classList.toggle("busy", busy.length > 0);
+    btn.classList.toggle("unknown", busy.length > 0 && !known);
+    btn.classList.toggle("fresh", dlFresh);
+    $("dl-rings").classList.toggle("hidden", !busy.length);
+    $("dl-ring").setAttribute("stroke-dasharray", (known ? pct : 25) + " 100");
+    $("dl-pct").textContent = known ? pct + "%" : "";
+    btn.title = !busy.length ? "Downloads"
+      : (busy.length > 1 ? "Downloading " + busy.length + " files" : "Downloading " + busy[0].name) + (known ? " – " + pct + "%" : "");
+    btn.setAttribute("aria-label", btn.title);
+    // Speed and time left also change while nothing arrives.
+    if (busy.length && !dlTimer) dlTimer = setInterval(drawDownloads, 1000);
+    if (!busy.length) { clearInterval(dlTimer); dlTimer = null; }
+  }
+
   function renderDownloads(list) {
+    dlList = list;
     $("dlcount").textContent = list.length ? String(list.length) : "";
-    const box = $("dl-list");
-    box.textContent = "";
+    for (const d of list) {
+      let r = dlRows.get(d.id);
+      if (!r) dlRows.set(d.id, (r = dlRow(d)));
+      const last = r.seen[r.seen.length - 1];
+      if (d.received !== last[1]) r.seen.push([performance.now(), d.received]);
+      if (r.state !== d.state && d.state === "completed") {
+        toast("Downloaded " + d.name);
+        dlFresh = $("panel-downloads").classList.contains("hidden");
+      }
+      r.state = d.state;
+    }
+    const ids = new Set(list.map((d) => d.id));
+    for (const id of dlRows.keys()) if (!ids.has(id)) dlRows.delete(id);
+    if (!list.length) dlFresh = false;
+    const box = $("dl-list"), rows = list.map((d) => dlRows.get(d.id).row);
     if (!list.length) {
       const e = document.createElement("div");
       e.className = "empty";
       e.textContent = "No downloads yet.";
-      box.appendChild(e);
-      return;
+      rows.push(e);
     }
-    for (const d of list) {
-      const row = document.createElement("div");
-      row.className = "dl";
-      const name = document.createElement("div");
-      name.className = "name";
-      name.textContent = d.name;
-      name.title = d.path;
-      row.appendChild(name);
-      const meta = document.createElement("div");
-      meta.className = "meta";
-      if (d.state === "completed") meta.textContent = "Done";
-      else if (d.state === "interrupted") meta.textContent = "Failed";
-      else if (d.total > 0) meta.textContent = Math.round((d.received / d.total) * 100) + "%";
-      else meta.textContent = "…";
-      row.appendChild(meta);
-      if (d.state === "progressing") {
-        const c = document.createElement("button");
-        c.className = "link";
-        c.textContent = "Cancel";
-        c.addEventListener("click", () => post({ cmd: "canceldownload", id: d.id }));
-        row.appendChild(c);
-      }
+    if (rows.length !== box.children.length || rows.some((e, i) => e !== box.children[i])) box.replaceChildren(...rows);
+    drawDownloads();
+  }
 
-      if (d.state === "completed") {
-        const b = document.createElement("button");
-        b.className = "link";
-        b.textContent = "Show";
-        b.addEventListener("click", () => post({ cmd: "reveal", id: d.id }));
-        row.appendChild(b);
-      }
-      box.appendChild(row);
-      const prev = lastDl[d.id];
-      if (prev && prev !== d.state && d.state === "completed") toast("Downloaded " + d.name);
-      lastDl[d.id] = d.state;
-    }
+  function openDownloads() {
+    dlFresh = false;
+    drawDownloads();
+    openPanel("panel-downloads");
   }
 
   let toastTimer = null;
@@ -1098,6 +1173,7 @@
 
   $("newtab").addEventListener("click", () => post({ cmd: "newtab" }));
   $("vpn-btn").addEventListener("click", openVpn);
+  $("dl-btn").addEventListener("click", openDownloads);
   $("session-btn").addEventListener("click", () => openPanel("panel-session"));
   $("pw-btn").addEventListener("click", () => {
     const here = state.pw.here;
@@ -1161,7 +1237,7 @@
     vpn: () => openVpn(),
     passwords: () => openPw(),
     "page-privacy": () => post({ cmd: "page", which: "privacy" }),
-    downloads: () => openPanel("panel-downloads"),
+    downloads: openDownloads,
     newidentity: () => { if (confirm("Clear cookies and site data and close every tab?")) post({ cmd: "newidentity" }); },
     "clear-on-exit": () => post({ cmd: "setpref", key: "keep_session", value: !state.prefs.keep_session }),
     antifp: () => post({ cmd: "setpref", key: "antifp", value: !state.prefs.antifp }),
@@ -1280,6 +1356,7 @@
     bridge.addEventListener("message", (e) => {
       if (!e.data || typeof e.data !== "object") return;
       if (e.data.tabs) render(e.data);
+      else if (e.data.downloads) renderDownloads(e.data.downloads);
       else if (e.data.passwords) { pw = e.data.passwords; renderPwList(); }
       else if (e.data.password) showPw(e.data.password);
     });

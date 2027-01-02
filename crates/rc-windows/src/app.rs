@@ -237,6 +237,8 @@ pub struct App {
     pub notice: Option<String>,
     pub bookmarks: Vec<Bookmark>,
     pub downloads: Vec<downloads::Item>,
+    /// When progress was last sent to the UI.
+    dl_sent: Instant,
     pub next_dl: u64,
     pub find_open: bool,
     pub find_count: i32,
@@ -340,6 +342,7 @@ impl App {
             notice: None,
             bookmarks: store::load_bookmarks(),
             downloads: Vec::new(),
+            dl_sent: Instant::now(),
             next_dl: 1,
             find_open: false,
             find_count: 0,
@@ -1975,6 +1978,7 @@ impl App {
                 .unwrap_or_default();
         }
         let name = downloads::suggested_name(&args, &uri);
+        self.drop_restarted(&uri);
         // A running download may not have created its file yet.
         let running: Vec<&str> = self
             .downloads
@@ -2007,8 +2011,10 @@ impl App {
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| name.clone()),
                 path: dest_str,
+                uri,
                 state: "progressing".into(),
                 received: 0,
+                began: false,
                 total: 0,
             },
         );
@@ -2024,7 +2030,7 @@ impl App {
                             let mut total = 0i64;
                             let _ = op.BytesReceived(&mut got);
                             let _ = op.TotalBytesToReceive(&mut total);
-                            with_app(move |a| a.update_download(id, got, total, None));
+                            with_app(move |a| a.download_progress(id, got, total));
                         }
                         Ok(())
                     },
@@ -2037,7 +2043,12 @@ impl App {
                         if let Some(op) = sender {
                             let mut st = COREWEBVIEW2_DOWNLOAD_STATE(0);
                             let _ = op.State(&mut st);
-                            with_app(move |a| a.update_download(id, -1, -1, Some(st)));
+                            let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON(0);
+                            let _ = op.InterruptReason(&mut why);
+                            let mut got = 0i64;
+                            let _ = op.BytesReceived(&mut got);
+                            let state = downloads::map_state(st, why);
+                            with_app(move |a| a.download_state(id, got, state));
                         }
                         Ok(())
                     }));
@@ -2048,36 +2059,86 @@ impl App {
         self.push_state();
     }
 
-    fn update_download(
-        &mut self,
-        id: u64,
-        got: i64,
-        total: i64,
-        state: Option<COREWEBVIEW2_DOWNLOAD_STATE>,
-    ) {
+    /// When a connection breaks and the server cannot resume, the engine starts
+    /// the file over as a new download. The old one falls back to zero bytes and
+    /// is never reported on again, so the new one takes its place in the list.
+    fn drop_restarted(&mut self, uri: &str) {
+        let ops = &self.dl_ops;
+        let over = |d: &downloads::Item| {
+            d.uri == uri
+                && d.began
+                && d.state == "progressing"
+                && ops
+                    .iter()
+                    .rfind(|(id, _)| *id == d.id)
+                    .is_some_and(|(_, op)| {
+                        let mut got = -1i64;
+                        unsafe { op.BytesReceived(&mut got) }.is_ok() && got == 0
+                    })
+        };
+        let old: Vec<u64> = self
+            .downloads
+            .iter()
+            .filter(|d| over(d))
+            .map(|d| d.id)
+            .collect();
+        self.downloads.retain(|d| !old.contains(&d.id));
+        // Letting go of the old operation now would stop the new one's reports, so
+        // it is kept under the new id until that one ends.
+        let next = self.next_dl;
+        for (id, _) in self.dl_ops.iter_mut().filter(|(id, _)| old.contains(id)) {
+            *id = next;
+        }
+    }
+
+    fn download_progress(&mut self, id: u64, got: i64, total: i64) {
         let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) else {
             return;
         };
-        let percent = |d: &downloads::Item| d.received * 100 / d.total.max(1);
-        let before = percent(d);
-        if got >= 0 {
-            d.received = got;
+        d.received = got;
+        d.began |= got > 0;
+        // Zero or less: the server did not say how large the file is.
+        d.total = total.max(0);
+        // Progress arrives many times a second.
+        if self.dl_sent.elapsed() >= Duration::from_millis(250) {
+            self.send_downloads();
         }
-        if total >= 0 {
-            d.total = total;
+    }
+
+    fn download_state(&mut self, id: u64, got: i64, state: &str) {
+        let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) else {
+            return;
+        };
+        d.received = got;
+        d.state = state.to_string();
+        if state != "progressing" {
+            self.dl_ops.retain(|(i, _)| *i != id);
         }
-        let mut changed = percent(d) != before;
-        if let Some(s) = state {
-            d.state = downloads::map_state(s).to_string();
-            changed = true;
-            if d.state != "progressing" {
-                self.dl_ops.retain(|(i, _)| *i != id);
-            }
-        }
-        // Progress arrives many times a second; the UI shows whole percents.
-        if changed {
-            self.push_state();
-        }
+        self.send_downloads();
+    }
+
+    /// Only the downloads: redrawing the whole toolbar several times a second
+    /// would get in the way of clicks on it.
+    fn send_downloads(&mut self) {
+        self.dl_sent = Instant::now();
+        let Some(ch) = &self.chrome else { return };
+        let list = json!({ "downloads": self.downloads_json() });
+        chrome::post(&ch.webview, &list.to_string());
+    }
+
+    fn downloads_json(&self) -> Vec<Value> {
+        self.downloads
+            .iter()
+            .enumerate()
+            // A running one stays visible however many came after it.
+            .filter(|(i, d)| *i < 20 || d.state == "progressing")
+            .map(|(_, d)| {
+                json!({
+                    "id": d.id, "name": d.name, "path": d.path,
+                    "state": d.state, "received": d.received, "total": d.total
+                })
+            })
+            .collect()
     }
 
     // ------------------------------------------------------------------ theme
@@ -2275,7 +2336,8 @@ impl App {
     }
 
     fn cancel_download(&mut self, id: u64) {
-        if let Some((_, op)) = self.dl_ops.iter().find(|(i, _)| *i == id) {
+        // The last one: see `drop_restarted`.
+        if let Some((_, op)) = self.dl_ops.iter().rfind(|(i, _)| *i == id) {
             unsafe {
                 let _ = op.Cancel();
             }
@@ -2360,18 +2422,6 @@ impl App {
             .map(|b| json!({ "title": b.title, "url": b.url }))
             .collect();
 
-        let downloads: Vec<Value> = self
-            .downloads
-            .iter()
-            .take(20)
-            .map(|d| {
-                json!({
-                    "id": d.id, "name": d.name, "path": d.path,
-                    "state": d.state, "received": d.received, "total": d.total
-                })
-            })
-            .collect();
-
         let mut engines: Vec<Value> = rc_core::SEARCH_ENGINES
             .iter()
             .map(|e| json!({ "id": e.0, "label": e.1 }))
@@ -2422,7 +2472,7 @@ impl App {
             "loading": loading,
             "bookmarked": marked,
             "bookmarks": bms,
-            "downloads": downloads,
+            "downloads": self.downloads_json(),
             "engines": engines,
             "themes": rc_core::themes::THEMES
                 .iter()

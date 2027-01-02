@@ -14,8 +14,11 @@ pub struct Item {
     pub id: u64,
     pub name: String,
     pub path: String,
+    pub uri: String,
     pub state: String,
     pub received: i64,
+    /// Some of it has arrived, even if it then had to start over.
+    pub began: bool,
     pub total: i64,
 }
 
@@ -109,8 +112,16 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-pub fn map_state(state: COREWEBVIEW2_DOWNLOAD_STATE) -> &'static str {
+pub fn map_state(
+    state: COREWEBVIEW2_DOWNLOAD_STATE,
+    why: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
+) -> &'static str {
     match state {
+        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED
+            if why == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED =>
+        {
+            "canceled"
+        }
         COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => "progressing",
         COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => "interrupted",
         COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => "completed",
