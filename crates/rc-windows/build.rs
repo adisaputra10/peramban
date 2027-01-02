@@ -3,6 +3,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=assets/rustchrome.ico");
+    println!("cargo:rerun-if-changed=assets/app.manifest");
 
     #[cfg(windows)]
     {

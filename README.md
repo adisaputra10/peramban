@@ -102,7 +102,8 @@ setup tab automatically; reopen it from ⋮ → First-run setup. Troubleshooting
 
 **Windows 10/11 (x64 and ARM64).** Run
 [`PerambanWeb.msi`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi).
-No administrator rights needed. It is not code-signed, so SmartScreen may warn.
+Or run [`PerambanWeb.exe`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.exe) without installing.
+No administrator rights needed for either. They are not code-signed, so SmartScreen may warn.
 
 **Linux (x86_64 and ARM64).**
 

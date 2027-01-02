@@ -11,6 +11,13 @@ On ARM, use `PerambanWeb-arm64.msi`. Both install for the current user without
 administrator rights and add a Start menu entry; the MSI replaces an earlier
 `PerambanWeb-Setup.exe` install.
 
+To run it without installing, download
+[`PerambanWeb.exe`](https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.exe)
+(`PerambanWeb-arm64.exe` on ARM), put it in any folder and open it. It needs no
+administrator rights and adds no shortcut. Delete the file to remove it. It uses
+the same bookmarks and settings as an installed copy, and only one of the two can
+be open at a time. It needs the WebView2 Runtime, which Windows 11 includes.
+
 The installer is not code-signed, so SmartScreen may warn about an unknown
 publisher: choose **More info → Run anyway**, after checking the SHA-256 against
 `SHA256SUMS` in the release if you like. `scripts/setup-windows.ps1` downloads,

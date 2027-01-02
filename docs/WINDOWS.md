@@ -5,7 +5,7 @@ Windows build of Peramban Web: a native Win32 window driving the WebView2
 GTK3/WebKitGTK build is unchanged and still lives in this repository's root
 package.
 
-Status: **beta (0.3.0)**. It compiles, launches and renders on Windows; treat it
+Status: **beta (0.3.4)**. It compiles, launches and renders on Windows; treat it
 as a working browser shell under active development, not a finished product.
 
 ## Requirements
@@ -41,6 +41,8 @@ release.
 Run `PerambanWeb.msi` from the latest release; see [SETUP.md](SETUP.md). It is built
 from `packaging/windows/peramban.wxs` with WiX 5. `PerambanWeb-Setup.exe`, built from
 `packaging/windows/setup.iss` with Inno Setup 6, also installs the WebView2 Runtime.
+`PerambanWeb.exe` is the browser itself and runs without installing. None of them asks for
+administrator rights (`assets/app.manifest`).
 
 ## Build from source
 

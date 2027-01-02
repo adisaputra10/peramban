@@ -145,10 +145,29 @@ jobs:
           if ($p.ExitCode -ne 0 -or -not (Select-String -Path smoke-msi.txt -Pattern '^OK')) { throw "the installed browser did not render a page: exit $($p.ExitCode), $(Get-Content smoke-msi.txt -Raw)" }
           $p = Start-Process msiexec -ArgumentList '/x', "`"$msi`"", '/qn' -PassThru -Wait
           if ($p.ExitCode -ne 0 -or (Test-Path "$app\PerambanWeb.exe") -or (Test-Path $link)) { throw 'uninstall left files behind' }
+      - name: Run the exe without installing it
+        shell: pwsh
+        run: |
+          trap { Write-Output "::error::$_"; exit 1 }
+          Copy-Item target\x86_64-pc-windows-msvc\release\rustchrome.exe dist\PerambanWeb.exe
+          Copy-Item target\aarch64-pc-windows-msvc\release\rustchrome.exe dist\PerambanWeb-arm64.exe
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          foreach ($f in 'PerambanWeb.exe', 'PerambanWeb-arm64.exe') {
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$PWD\dist\$f"))
+            if ($text -notmatch 'requestedExecutionLevel level="asInvoker"') { throw "$f does not say it runs without administrator rights" }
+            $got = (Get-Item "dist\$f").VersionInfo.ProductVersion
+            if ($got -ne $v) { throw "$f says version $got, not $v" }
+          }
+          $env:RUSTCHROME_SMOKE_OUT = "$PWD\smoke-exe.txt"
+          $p = Start-Process dist\PerambanWeb.exe -ArgumentList '--smoke-test' -PassThru -Wait
+          Get-Content smoke-exe.txt
+          if ($p.ExitCode -ne 0 -or -not (Select-String -Path smoke-exe.txt -Pattern '^OK')) { throw "the exe did not render a page: exit $($p.ExitCode), $(Get-Content smoke-exe.txt -Raw)" }
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-windows
           path: |
+            dist/PerambanWeb.exe
+            dist/PerambanWeb-arm64.exe
             dist/PerambanWeb-Setup.exe
             dist/*.msi
           if-no-files-found: error
