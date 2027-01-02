@@ -191,5 +191,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
-            --title "Peramban Web ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
+          for try in 1 2 3; do
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+              --title "Peramban Web ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md" \
+              2> error.txt && exit 0
+            cat error.txt
+            echo "::warning::Attempt $try: $(tr '\n' ' ' < error.txt)"
+            sleep 20
+          done
+          echo "::error::The release could not be created: $(tr '\n' ' ' < error.txt)"
+          exit 1
