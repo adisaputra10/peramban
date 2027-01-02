@@ -66,7 +66,7 @@
 <body>
 <nav>
   <a class="brand" href="#top"><img src="icon.svg" width="30" height="30" alt="">Peramban Web</a>
-  <a href="#ukuran">Benchmark</a><a href="#fitur">Fitur</a><a href="#batasan">Kekurangan</a><a href="#pasang">Cara install</a>
+  <a href="#ukuran">Benchmark</a><a href="#fitur">Fitur</a><a href="#batasan">Kekurangan</a><a href="#rust-engine">Rust engine</a><a href="#pasang">Cara install</a>
   <a href="https://github.com/adisaputra10/peramban">GitHub</a>
 </nav>
 
@@ -144,6 +144,37 @@
     <li>Versi Linux baru lolos automated test, belum dicoba untuk pemakaian sehari-hari.</li>
     <li>Tracker blocker tidak menyembunyikan IP address Anda.</li>
   </ul>
+</div></section>
+
+<section class="band" id="rust-engine"><div class="in cols" style="align-items:start">
+  <div>
+    <h2>Sedang dikembangkan: Rust engine</h2>
+    <p>Di Windows, Peramban Web menampilkan website dengan Chromium. Kami sedang membuat engine sendiri dengan Rust sebagai pilihan kedua. Nantinya engine bisa dipilih dari toolbar, dan Chromium tetap jadi default.</p>
+    <p><b>Belum ada di versi yang bisa di&#8209;download sekarang.</b> Masih tahap percobaan.</p>
+    <table>
+      <thead><tr><th>RAM, 1 tab</th><th>Chromium</th><th>Rust engine</th></tr></thead>
+      <tbody>
+        <tr><td>detik.com</td><td>439 MB</td><td>238 MB</td></tr>
+        <tr><td>kompas.com</td><td>472 MB</td><td>496 MB</td></tr>
+      </tbody>
+    </table>
+    <p class="note" style="margin-top:12px">Hasil test awal di satu laptop, dua-duanya di Peramban Web. Hasilnya tergantung isi website.</p>
+  </div>
+  <div>
+    <h3>Yang sudah jalan</h3>
+    <ul>
+      <li>Membuka website berita dan Wikipedia.</li>
+      <li>Memutar video MP4 dan audio MP3.</li>
+    </ul>
+    <h3 style="margin-top:20px">Yang belum</h3>
+    <ul>
+      <li>Video YouTube yang panjang masih terputus di tengah jalan.</li>
+      <li>Netflix, Gmail, dan beberapa website lain tetap dibuka dengan Chromium secara otomatis.</li>
+      <li>Saat idle di website berita, CPU-nya masih lebih tinggi dari Chromium.</li>
+      <li>Tampilan sebagian website masih berantakan.</li>
+      <li>Belum ada di Linux.</li>
+    </ul>
+  </div>
 </div></section>
 
 <section class="band deep" id="pasang"><div class="in">
