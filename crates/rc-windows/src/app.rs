@@ -4,7 +4,7 @@
 //! `thread_local` Rc, because every WebView2 callback runs on that thread
 //! anyway. Handlers capture a tab id, never `self`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use rc_core::dashboard::{Dashboard, Row};
 use rc_core::features::{self, SessionState};
+use rc_core::history::{self, History};
 use rc_core::privacy::SessionSeed;
 use rc_core::store::{self, Bookmark, Prefs};
 use serde_json::{json, Value};
@@ -71,6 +72,8 @@ static PREPARED: std::sync::Mutex<Option<Result<Extension, String>>> = std::sync
 
 /// A password dialog is done and left its answer in [`PASSWORD_EVENT`].
 const WM_PASSWORDS: u32 = WM_APP + 7;
+/// Delete the data chosen in `App::clearing`.
+const WM_CLEAR_DATA: u32 = WM_APP + 8;
 static PASSWORD_EVENT: std::sync::Mutex<Option<PasswordEvent>> = std::sync::Mutex::new(None);
 
 enum PasswordEvent {
@@ -201,6 +204,23 @@ struct Tab {
     pw_page: Option<(String, i64)>,
     /// Origin and user name of a sign-in that asks for the password later.
     pw_name: Option<(String, String)>,
+    /// What this tab last added to the history.
+    visit: Option<Visited>,
+}
+
+struct Visited {
+    time: u64,
+    url: String,
+    /// The page changed its address itself, without loading another one.
+    in_page: bool,
+}
+
+/// What to delete, as chosen under "Clear browsing data".
+#[derive(Clone, Copy)]
+struct Clear {
+    /// Milliseconds since 1970; 0 for everything.
+    from: u64,
+    kinds: COREWEBVIEW2_BROWSING_DATA_KINDS,
 }
 
 impl Tab {
@@ -239,6 +259,9 @@ pub struct App {
     pub downloads: Vec<downloads::Item>,
     /// When progress was last sent to the UI.
     dl_sent: Instant,
+    history: History,
+    history_pruned: Instant,
+    clearing: Option<Clear>,
     pub next_dl: u64,
     pub find_open: bool,
     pub find_count: i32,
@@ -343,6 +366,9 @@ impl App {
             bookmarks: store::load_bookmarks(),
             downloads: Vec::new(),
             dl_sent: Instant::now(),
+            history: History::load(History::default_path()),
+            history_pruned: Instant::now(),
+            clearing: None,
             next_dl: 1,
             find_open: false,
             find_count: 0,
@@ -402,6 +428,7 @@ impl App {
     /// Kick off the UI webview and the first tab. If the previous run ended
     /// badly, the tabs it had are restored first.
     pub fn boot(&mut self) {
+        self.prune_history();
         let prev = self.session.clone();
         if self.compat.is_none() && self.prefs.restore_session && features::crashed(&prev) {
             self.trace(&format!(
@@ -676,6 +703,7 @@ impl App {
             incognito,
             pw_page: None,
             pw_name: None,
+            visit: None,
         });
         if activate || self.tabs.len() == 1 {
             self.active = self.tabs.len() - 1;
@@ -751,7 +779,11 @@ impl App {
                     }
                 }
 
-                self.on_disk |= !self.tabs[idx].in_private;
+                if !self.tabs[idx].in_private && !self.on_disk {
+                    self.on_disk = true;
+                    // The engine's own list of visited pages, now it can be reached.
+                    self.prune_history();
+                }
                 if !self.restore_cookies(idx) {
                     self.open_wanted(idx);
                 }
@@ -1500,10 +1532,15 @@ impl App {
     }
 
     fn on_source(&mut self, id: u64, uri: String) {
-        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+        if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
+            let t = &mut self.tabs[idx];
             if !is_own_address(&uri) {
                 t.url = uri;
                 t.is_new_tab = false;
+                // Sites like YouTube change pages without loading one.
+                if !t.loading {
+                    self.remember_visit(idx, true);
+                }
             }
         }
         self.apply_site_zoom(id);
@@ -1515,6 +1552,12 @@ impl App {
         let mut active_title = None;
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.title = title;
+            // Only the title the page starts with: some keep changing theirs.
+            if let Some(v) = t.visit.as_ref().filter(|v| v.url == t.url) {
+                if history::now().saturating_sub(v.time) < 10_000 {
+                    self.history.set_title(v.time, &t.title);
+                }
+            }
         }
         if self.tabs.get(self.active).map(|t| t.id) == Some(id) {
             active_title = self.tabs.get(self.active).map(|t| t.title.clone());
@@ -1551,6 +1594,9 @@ impl App {
         if ok {
             self.tabs[idx].wants = None;
             self.tabs[idx].retries = 0;
+            if http < 400 {
+                self.remember_visit(idx, false);
+            }
         } else if canceled && self.tabs[idx].wants.is_some() && !self.tabs[idx].stopped {
             self.retry_navigation(idx);
         } else {
@@ -1706,6 +1752,7 @@ impl App {
 
     /// Reattach the UI and every tab to a new engine.
     fn rebuild(&mut self, env: ICoreWebView2Environment) {
+        self.clearing = None;
         self.env = env;
         self.recovering = false;
         self.ext_synced = false;
@@ -1958,6 +2005,139 @@ impl App {
         self.push_state();
     }
 
+    // ---------------------------------------------------------------- history
+
+    /// Only what a Standard Session may keep: nothing from private or incognito
+    /// tabs, and nothing once the next close is going to wipe the data anyway.
+    fn remember_visit(&mut self, idx: usize, in_page: bool) {
+        let t = &mut self.tabs[idx];
+        if t.in_private
+            || t.incognito
+            || t.failed
+            || t.is_new_tab
+            || !is_web_url(&t.url)
+            || !self.prefs.keep_session
+            || self.prefs.history_days == 0
+        {
+            return;
+        }
+        let now = history::now();
+        let page = |u: &str| u.split('#').next().unwrap_or(u).to_string();
+        let mut again = None;
+        if let Some(v) = &t.visit {
+            let ago = now.saturating_sub(v.time);
+            // A reload, or a jump within the page.
+            if page(&v.url) == page(&t.url) && ago < 300_000 {
+                return;
+            }
+            // An address in motion, such as a map being dragged.
+            again = (in_page && v.in_page && ago < 1500).then_some(v.time);
+        }
+        let time = match again {
+            Some(time) => self.history.replace(time, &t.url, &t.title),
+            None => self.history.add(now, &t.url, &t.title),
+        };
+        t.visit = Some(Visited {
+            time,
+            url: t.url.clone(),
+            in_page,
+        });
+        if self.history_pruned.elapsed() > Duration::from_secs(3600) {
+            self.prune_history();
+        }
+    }
+
+    /// Delete what is older than the user wants, also from the engine's own list.
+    fn prune_history(&mut self) {
+        self.history_pruned = Instant::now();
+        let now = history::now();
+        let days = self.prefs.history_days;
+        self.history.prune(days, now);
+        let to = history::cutoff(days, now) as f64 / 1000.0;
+        for p in self.profiles() {
+            let done = ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())));
+            let _ = unsafe {
+                p.ClearBrowsingDataInTimeRange(
+                    COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY,
+                    0.0,
+                    to,
+                    &done,
+                )
+            };
+        }
+    }
+
+    fn send_history(&self) {
+        let Some(ch) = &self.chrome else { return };
+        let list: Vec<Value> = self
+            .history
+            .visits()
+            .map(|v| json!([v.time, v.url, v.title]))
+            .collect();
+        chrome::post(&ch.webview, &json!({ "history": list }).to_string());
+    }
+
+    /// Open one of the UI's panels from a keyboard shortcut in a page.
+    fn open_panel(&self, which: &str) {
+        let Some(ch) = &self.chrome else { return };
+        let _ = unsafe {
+            ch.controller
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+        };
+        chrome::post(&ch.webview, &json!({ "open": which }).to_string());
+    }
+
+    /// `what`: `hours` back from now (0 for everything) and which kinds of data.
+    fn clear_data(&mut self, what: &Value) {
+        let on = |k: &str| what[k].as_bool() == Some(true);
+        let hours = what["hours"].as_u64().unwrap_or(0);
+        let from = match hours {
+            0 => 0,
+            h => history::now().saturating_sub(h.saturating_mul(3_600_000)),
+        };
+        let mut kinds = 0;
+        if on("history") {
+            kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY.0;
+            self.history.remove(from, u64::MAX, None);
+            // These carry no time, so they all go.
+            self.session.closed.clear();
+            let _ = self.session.save();
+        }
+        if on("cookies") {
+            kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE.0;
+            self.cookies.clear();
+        }
+        if on("cache") {
+            kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0;
+        }
+        if kinds == 0 {
+            return;
+        }
+        self.notice = None;
+        self.clearing = Some(Clear {
+            from,
+            kinds: COREWEBVIEW2_BROWSING_DATA_KINDS(kinds),
+        });
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_CLEAR_DATA, WPARAM(0), LPARAM(0));
+        }
+        self.push_state();
+    }
+
+    fn data_cleared(&mut self, ok: bool) {
+        self.clearing = None;
+        self.notice = Some(
+            if ok {
+                "Browsing data deleted"
+            } else {
+                "Some browsing data could not be deleted. Close other tabs and try again."
+            }
+            .into(),
+        );
+        self.push_state();
+        self.send_history();
+    }
+
     // -------------------------------------------------------------- downloads
 
     fn on_download(&mut self, args: ICoreWebView2DownloadStartingEventArgs) {
@@ -2145,6 +2325,10 @@ impl App {
 
     fn apply_pref_side_effects(&mut self, key: &str) {
         match key {
+            "history_days" => {
+                self.prune_history();
+                self.send_history();
+            }
             "theme" => {
                 self.apply_frame_theme();
                 // Pages follow through `prefers-color-scheme`. Reloading them
@@ -2492,7 +2676,9 @@ impl App {
                 "block_trackers": self.prefs.block_trackers,
                 "tabs_in_titlebar": self.prefs.tabs_in_titlebar,
                 "offer_passwords": self.prefs.offer_passwords,
+                "history_days": self.prefs.history_days,
             },
+            "clearing": self.clearing.is_some(),
             "titlebar": { "supported": self.titlebar_supported, "tabs": titlebar::enabled() },
             "shields": self.shields,
             "version": env!("CARGO_PKG_VERSION"),
@@ -2636,6 +2822,25 @@ impl App {
                     self.push_state();
                 }
             }
+            "history" => {
+                self.prune_history();
+                self.send_history();
+            }
+            "historyremove" => {
+                let range = msg.value.unwrap_or_default();
+                if let (Some(url), Some(from), Some(to)) =
+                    (msg.text, range[0].as_u64(), range[1].as_u64())
+                {
+                    self.history.remove(from, to, Some(&url));
+                    self.send_history();
+                }
+            }
+            "historyopen" => {
+                if let Some(url) = msg.text.filter(|u| is_web_url(u)) {
+                    self.new_tab(Some(url), true);
+                }
+            }
+            "cleardata" => self.clear_data(&msg.value.unwrap_or_default()),
             "canceldownload" => {
                 if let Some(id) = msg.id {
                     self.cancel_download(id);
@@ -3610,6 +3815,7 @@ impl App {
             }
         }
         self.active = 0;
+        self.history.remove(0, u64::MAX, None);
         self.session.closed.clear();
         self.session.tabs.clear();
         let _ = self.session.save();
@@ -3672,6 +3878,11 @@ impl App {
         const SUB: u32 = 0x6D;
         const ZERO: u32 = 0x30;
 
+        const DELETE: u32 = 0x2E;
+        if ctrl && shift && vk == DELETE {
+            self.open_panel("clear");
+            return true;
+        }
         if ctrl && shift && (vk == 0x54 || vk == 0x09 || vk == 0x4E || vk == 0x42) {
             // Ctrl+Shift+T (reopen), Ctrl+Shift+Tab (previous tab),
             // Ctrl+Shift+N (incognito tab), Ctrl+Shift+B (bookmarks bar)
@@ -3712,6 +3923,14 @@ impl App {
                 }
                 0x52 => {
                     self.reload_active();
+                    return true;
+                }
+                0x48 => {
+                    self.open_panel("history");
+                    return true;
+                }
+                0x4A => {
+                    self.open_panel("downloads");
                     return true;
                 }
                 0x46 => {
@@ -4181,6 +4400,49 @@ fn add_disk_profile(profiles: &mut Vec<ICoreWebView2Profile2>) -> Option<ICoreWe
     Some(created.controller)
 }
 
+/// Delete what the user chose, in every profile, and report back when all of
+/// them are done. The pages stay open.
+fn clear_chosen_data() {
+    let Some((Some(what), mut profiles)) = with_app_value(|a| (a.clearing, a.profiles())) else {
+        return;
+    };
+    let opened = add_disk_profile(&mut profiles);
+    let left = Rc::new(Cell::new(profiles.len()));
+    let all_ok = Rc::new(Cell::new(true));
+    let finished = {
+        let (left, all_ok) = (left.clone(), all_ok.clone());
+        Rc::new(move |ok: bool| {
+            all_ok.set(all_ok.get() && ok);
+            left.set(left.get() - 1);
+            if left.get() == 0 {
+                if let Some(c) = &opened {
+                    let _ = unsafe { c.Close() };
+                }
+                let ok = all_ok.get();
+                with_app(move |a| a.data_cleared(ok));
+            }
+        })
+    };
+    for p in &profiles {
+        let report = finished.clone();
+        let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |r| {
+            report(r.is_ok());
+            Ok(())
+        }));
+        let started = unsafe {
+            if what.from == 0 {
+                p.ClearBrowsingData(what.kinds, &h)
+            } else {
+                let (from, to) = (what.from as f64 / 1000.0, history::now() as f64 / 1000.0);
+                p.ClearBrowsingDataInTimeRange(what.kinds, from, to, &h)
+            }
+        };
+        if started.is_err() {
+            finished(false);
+        }
+    }
+}
+
 /// Wipe the browsing data of each profile, waiting at most `timeout` for each.
 fn clear_profiles(profiles: &[ICoreWebView2Profile2], timeout: Duration) {
     for profile in profiles {
@@ -4276,6 +4538,10 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     }
                 });
             }
+            LRESULT(0)
+        }
+        WM_CLEAR_DATA => {
+            clear_chosen_data();
             LRESULT(0)
         }
         WM_VPN => {
@@ -4379,6 +4645,7 @@ fn run_shutdown(hwnd: HWND) {
         a.session.dirty = false;
         a.session.tabs.clear();
         if a.prefs.clear_on_exit() {
+            a.history.remove(0, u64::MAX, None);
             a.session.closed.clear();
         }
         let _ = a.session.save();

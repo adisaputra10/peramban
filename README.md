@@ -84,7 +84,10 @@ exits. Switch to a Standard Session in Settings if you want to stay signed in. N
 clean slate mid‑session? **⋮ → New identity** wipes everything, rotates the canvas salt
 and hands you a single fresh tab.
 
-**No history file. None.** There is no history database to leak, subpoena or sync.
+**No history unless you want it.** A Private Session and incognito tabs never record the
+pages you open. In a Standard Session on Windows they are listed under **⋮ → History** for
+at most 30 days; choose fewer days or none at all. The list stays on your computer, and
+**Clear browsing data** deletes it. On Linux there is no history.
 
 **Zero telemetry.** No analytics, no crash pings, no update checks, no "anonymous usage
 statistics". The only connections made are the pages you ask for.

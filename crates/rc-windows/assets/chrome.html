@@ -224,6 +224,18 @@
 
   #panel-downloads { top: 74px; right: 8px; width: 420px; max-height: 70vh; overflow: auto; }
   #panel-closed { top: 74px; right: 8px; width: 460px; max-height: 70vh; overflow: auto; }
+  #panel-history { top: 74px; right: 8px; width: 600px; max-width: calc(100vw - 16px); max-height: 80vh; overflow: auto; }
+  #panel-clear { top: 74px; right: 8px; width: 420px; max-width: calc(100vw - 16px); }
+  #panel-clear label { display: flex; gap: 12px; align-items: flex-start; padding: 8px 18px; font-size: 13px; color: var(--menu-fg); }
+  #panel-clear label input { margin: 2px 0 0; accent-color: var(--accent); }
+  #panel-clear label small { display: block; color: var(--btn-fg); font-size: 11px; margin-top: 2px; }
+  .hday { padding: 12px 18px 4px; font-size: 12px; font-weight: 600; color: var(--btn-fg); border-top: 1px solid var(--sep); }
+  .hrow { display: flex; align-items: center; gap: 10px; padding: 0 10px 0 18px; font-size: 13px; color: var(--menu-fg); }
+  .hrow:hover { background: var(--menu-hover); }
+  .hrow .open { flex: 1; min-width: 0; display: flex; gap: 12px; align-items: baseline; padding: 7px 0; text-align: left; font: inherit; color: inherit; }
+  .hrow .time { flex: 0 0 62px; color: var(--btn-fg); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .hrow .title { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hrow .host { flex: 0 100 auto; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--btn-fg); font-size: 12px; }
   #tabsearch { top: 74px; left: 50%; transform: translateX(-50%); width: 540px; }
   .dl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 18px; border-top: 1px solid var(--sep); font-size: 12px; color: var(--menu-fg); }
   .dl .bar { flex: 0 0 100%; height: 4px; border-radius: 2px; background: var(--sep); overflow: hidden; }
@@ -322,6 +334,7 @@
   <button class="item" data-act="incognito"><span>New incognito tab</span><span class="key">Ctrl+Shift+N</span></button>
   <button class="item" data-act="reopen"><span>Reopen closed tab</span><span class="key">Ctrl+Shift+T</span></button>
   <button class="item" data-act="closed"><span>Recently closed…</span></button>
+  <button class="item" data-act="history"><span>History…</span><span class="key">Ctrl+H</span></button>
   <button class="item" data-act="tabsearch"><span>Search tabs…</span><span class="key">Ctrl+Shift+A</span></button>
   <div class="sep"></div>
   <button class="item" data-act="find"><span>Find in page…</span><span class="key">Ctrl+F</span></button>
@@ -337,10 +350,11 @@
   <button class="item" data-act="extensions"><span>Extensions…</span></button>
   <button class="item" data-act="vpn"><span>VPN…</span><span class="key" id="vpnlabel"></span></button>
   <button class="item" data-act="page-privacy"><span>Privacy</span></button>
-  <button class="item" data-act="downloads"><span>Downloads</span><span class="key" id="dlcount"></span></button>
+  <button class="item" data-act="downloads"><span>Downloads</span><span class="key"><span id="dlcount"></span> Ctrl+J</span></button>
   <div class="sep"></div>
   <button class="item" data-act="toggleshield"><span>Toggle site shield (current site)</span></button>
-  <button class="item" data-act="newidentity"><span>New identity (clear cookies + site data)</span></button>
+  <button class="item" data-act="cleardata"><span>Clear browsing data…</span><span class="key">Ctrl+Shift+Del</span></button>
+  <button class="item" data-act="newidentity"><span>New identity (clear everything, close all tabs)</span></button>
   <button class="item" data-act="clear-on-exit"><span id="clearlabel">Clear data on exit: on</span></button>
   <div class="sep"></div>
   <button class="item" data-act="antifp"><span id="fplabel">Anti-fingerprinting: on</span></button>
@@ -443,6 +457,16 @@
   <div id="eng-list"></div>
 
   <div class="row">
+    <div><div class="label">Keep history for</div><div class="hint">Only in a Standard Session, 30 days at most</div></div>
+    <select class="history-days" aria-label="Keep history for"><option value="0">Do not keep</option><option value="1">1 day</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select>
+  </div>
+
+  <div class="row">
+    <div><div class="label">Clear browsing data</div><div class="hint">History, cookies and cache</div></div>
+    <button class="link" id="set-clear">Clear…</button>
+  </div>
+
+  <div class="row">
     <div><div class="label">Downloads folder</div><div class="hint" id="dl-dir">—</div></div>
     <button class="link" data-act="downloads-folder">Open folder</button>
   </div>
@@ -526,6 +550,32 @@
   <div class="row"><button class="link" data-act="clearsession">Clear list</button></div>
 </div>
 
+<div id="panel-history" class="panel hidden">
+  <div class="panel-head"><span>History</span><button class="fb" data-close="panel-history">✕</button></div>
+  <div class="row hidden" id="history-private">
+    <div><div class="label">History is off in a Private Session</div><div class="hint">In a Standard Session the pages you open are listed here. It also keeps cookies and logins on this computer, and open tabs load again.</div></div>
+    <button class="link" id="history-standard" style="white-space:nowrap">Use Standard</button>
+  </div>
+  <div class="row">
+    <input id="history-search" placeholder="Search history" aria-label="Search history" spellcheck="false"
+           style="flex:1;min-width:0;padding:6px 10px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+    <button class="link" id="history-clear" style="white-space:nowrap">Clear browsing data…</button>
+  </div>
+  <div class="row" style="padding-top:0"><div class="hint">Keep history for (30 days at most)</div><select class="history-days" aria-label="Keep history for"><option value="0">Do not keep</option><option value="1">1 day</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select></div>
+  <div id="history-list"></div>
+</div>
+
+<div id="panel-clear" class="panel hidden">
+  <div class="panel-head"><span>Clear browsing data</span><button class="fb" data-close="panel-clear">✕</button></div>
+  <div class="row"><div class="label">Time range</div>
+    <select id="clear-range" aria-label="Time range"><option value="1">Last hour</option><option value="24">Last 24 hours</option><option value="168">Last 7 days</option><option value="672">Last 4 weeks</option><option value="0">All time</option></select></div>
+  <label><input type="checkbox" id="clear-history" checked><span>Browsing history<small>Also empties “Recently closed”</small></span></label>
+  <label><input type="checkbox" id="clear-cookies"><span>Cookies and other site data<small>Signs you out of most sites</small></span></label>
+  <label><input type="checkbox" id="clear-cache" checked><span>Cached images and files<small>Some sites may load more slowly the next time</small></span></label>
+  <div class="row"><div class="hint">Bookmarks, saved passwords and downloaded files are not deleted.</div></div>
+  <div class="row" style="justify-content:flex-end"><button class="link" data-close="panel-clear">Cancel</button><button class="link" id="clear-go" style="font-weight:700">Delete data</button></div>
+</div>
+
 <div id="tabsearch" class="panel hidden">
   <div style="padding:12px 14px">
     <input id="ts-input" placeholder="Search tabs by title or address" spellcheck="false"
@@ -551,6 +601,7 @@
   const bridge = window.chrome && window.chrome.webview;
   const post = (obj) => { try { bridge && bridge.postMessage(obj); } catch (e) {} };
 
+  const PANELS = ["menu", "panel-settings", "panel-downloads", "panel-closed", "panel-ext", "panel-session", "panel-vpn", "panel-pw", "panel-history", "panel-clear", "tabsearch"];
   let state = null;
   let lastHeight = 0;
   let lastNotice = null;
@@ -731,12 +782,13 @@
     });
 
     renderSession(s);
+    renderHistoryPrefs(s);
     renderExtensions(s);
     renderVpn(s.vpn);
     renderPw(s.pw);
-    if (s.notice && s.notice !== lastNotice) {
+    if (s.notice !== lastNotice) {
       lastNotice = s.notice;
-      toast(s.notice);
+      if (s.notice) toast(s.notice);
     }
 
     renderDownloads(s.downloads);
@@ -757,8 +809,8 @@
     btn.setAttribute("aria-label", btn.title);
     $("session-title").textContent = name;
     $("session-text").textContent = kind === "Standard" && keep
-      ? "Cookies and logins are kept on this computer. You stay signed in after you close the browser."
-      : "Cookies and logins are deleted when you close the browser. You have to sign in again next time.";
+      ? "Cookies, logins and history are kept on this computer. You stay signed in after you close the browser."
+      : "Cookies, logins and history are deleted when you close the browser. You have to sign in again next time.";
     $("session-more").textContent = kind === "Incognito"
       ? "Passwords are not offered for saving here, and extensions do not run."
       : kind === "Private"
@@ -1119,6 +1171,123 @@
     openPanel("panel-downloads");
   }
 
+  // ---- history
+  let visits = [], historyShown = 0;
+  const HISTORY_STEP = 150;
+
+  function renderHistoryPrefs(s) {
+    for (const el of document.querySelectorAll(".history-days")) {
+      const v = String(s.prefs.history_days);
+      if (![...el.options].some((o) => o.value === v)) el.add(new Option(v + " days", v));
+      if (document.activeElement !== el || el.value !== v) el.value = v;
+    }
+    $("history-private").classList.toggle("hidden", s.prefs.keep_session);
+    if ($("clear-go").disabled && !s.clearing) closePanels();
+    $("clear-go").disabled = s.clearing;
+    $("clear-go").textContent = s.clearing ? "Deleting…" : "Delete data";
+  }
+  const dayStart = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d; };
+  function dayName(day) {
+    const text = day.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    const ago = Math.round((dayStart(Date.now()) - day) / 864e5);
+    return ago === 0 ? "Today – " + text : ago === 1 ? "Yesterday – " + text : text;
+  }
+
+  function renderHistory() {
+    const words = $("history-search").value.toLowerCase().split(/\s+/).filter(Boolean);
+    const out = [], seen = new Set();
+    let shown = 0, day = null, more = false;
+    for (const [time, url, title] of visits) {
+      const text = (title + " " + url).toLowerCase();
+      if (!words.every((w) => text.includes(w))) continue;
+      const d = dayStart(time);
+      const fresh = !day || +d !== +day;
+      if (fresh) seen.clear();
+      // A page opened several times in a day is listed once, at its last visit.
+      if (seen.has(url)) continue;
+      if (shown >= historyShown) { more = true; break; }
+      if (fresh) {
+        day = d;
+        const h = document.createElement("div");
+        h.className = "hday";
+        h.textContent = dayName(d);
+        out.push(h);
+      }
+      seen.add(url);
+      shown++;
+      out.push(historyRow(time, url, title, d));
+    }
+    if (more) {
+      const row = document.createElement("div"), b = document.createElement("button");
+      row.className = "row";
+      b.className = "link";
+      b.textContent = "Show more";
+      b.addEventListener("click", () => { historyShown += HISTORY_STEP; renderHistory(); });
+      row.appendChild(b);
+      out.push(row);
+    }
+    if (!shown) {
+      const e = document.createElement("div");
+      e.className = "empty";
+      e.textContent = words.length ? "Nothing found." : "No history yet.";
+      out.push(e);
+    }
+    $("history-list").replaceChildren(...out);
+  }
+
+  function historyRow(time, url, title, day) {
+    const row = document.createElement("div");
+    row.className = "hrow";
+    row.innerHTML = '<button class="open"><span class="time"></span><span class="title"></span><span class="host"></span></button><button class="fb" title="Remove from history" aria-label="Remove from history">✕</button>';
+    const [open, del] = row.children;
+    open.title = url + "\nCtrl+click: open in a new tab";
+    open.children[0].textContent = new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    open.children[1].textContent = title || url;
+    try { open.children[2].textContent = new URL(url).host; } catch (e) {}
+    const go = (tab) => { post({ cmd: tab ? "historyopen" : "navigate", text: url }); closePanels(); };
+    open.addEventListener("click", (e) => go(e.ctrlKey));
+    open.addEventListener("auxclick", (e) => { if (e.button === 1) go(true); });
+    del.addEventListener("click", () => {
+      const next = new Date(day);
+      next.setDate(next.getDate() + 1);
+      post({ cmd: "historyremove", text: url, value: [+day, +next] });
+    });
+    return row;
+  }
+
+  function openHistory() {
+    historyShown = HISTORY_STEP;
+    $("history-search").value = "";
+    renderHistory();
+    post({ cmd: "history" });
+    openPanel("panel-history");
+    setTimeout(() => $("history-search").focus(), 0);
+  }
+  function openClear() { openPanel("panel-clear"); }
+
+  $("history-search").addEventListener("input", () => { historyShown = HISTORY_STEP; renderHistory(); });
+  $("history-clear").addEventListener("click", openClear);
+  $("set-clear").addEventListener("click", openClear);
+  $("history-standard").addEventListener("click", () => {
+    post({ cmd: "extstandard" });
+    toast("Standard Session: history is kept from now on");
+  });
+  for (const el of document.querySelectorAll(".history-days")) {
+    el.addEventListener("change", () => {
+      const days = +el.value, less = days < state.prefs.history_days;
+      if (less && !confirm(days ? "Delete history older than " + (days === 1 ? "1 day" : days + " days") + " now?" : "Delete all history now and keep none from now on?")) {
+        el.value = String(state.prefs.history_days);
+        return;
+      }
+      post({ cmd: "setpref", key: "history_days", value: days });
+    });
+  }
+  $("clear-go").addEventListener("click", () => {
+    const on = (k) => $("clear-" + k).checked;
+    if (!on("history") && !on("cookies") && !on("cache")) { toast("Choose what to delete"); return; }
+    post({ cmd: "cleardata", value: { hours: +$("clear-range").value, history: on("history"), cookies: on("cookies"), cache: on("cache") } });
+  });
+
   let toastTimer = null;
   function toast(text) {
     const t = $("toast");
@@ -1138,7 +1307,7 @@
     // webview, which sits directly below the chrome. Rust clamps to the client
     // height. See #15.
     let panelOpen = false;
-    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "panel-ext", "panel-session", "panel-vpn", "panel-pw", "tabsearch"]) {
+    for (const id of PANELS) {
       const p = $(id);
       if (p && !p.classList.contains("hidden")) { panelOpen = true; break; }
     }
@@ -1148,7 +1317,7 @@
   if (window.ResizeObserver) new ResizeObserver(reportHeight).observe($("chrome"));
 
   function closePanels() {
-    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "panel-ext", "panel-session", "panel-vpn", "panel-pw", "tabsearch"]) $(id).classList.add("hidden");
+    for (const id of PANELS) $(id).classList.add("hidden");
     $("scrim").classList.remove("show");
     menuOpen = false;
     if (pwShown) { pwShown = null; renderPwList(); }
@@ -1224,6 +1393,8 @@
     newtab: () => post({ cmd: "newtab" }),
     reopen: () => post({ cmd: "reopen" }),
     closed: () => openPanel("panel-closed"),
+    history: openHistory,
+    cleardata: openClear,
     clearsession: () => post({ cmd: "clearsession" }),
     tabsearch: () => openTabSearch(),
     find: () => openFind(),
@@ -1238,7 +1409,7 @@
     passwords: () => openPw(),
     "page-privacy": () => post({ cmd: "page", which: "privacy" }),
     downloads: openDownloads,
-    newidentity: () => { if (confirm("Clear cookies and site data and close every tab?")) post({ cmd: "newidentity" }); },
+    newidentity: () => { if (confirm("Clear cookies, site data and history, and close every tab?")) post({ cmd: "newidentity" }); },
     "clear-on-exit": () => post({ cmd: "setpref", key: "keep_session", value: !state.prefs.keep_session }),
     antifp: () => post({ cmd: "setpref", key: "antifp", value: !state.prefs.antifp }),
     forcedark: () => post({ cmd: "setpref", key: "force_dark", value: !state.prefs.force_dark }),
@@ -1260,7 +1431,7 @@
       const fn = menuActions[act];
       if (fn) fn();
       // These open a panel of their own, which replaces the menu.
-      if (!["downloads", "settings", "closed", "extensions", "vpn", "passwords", "tabsearch"].includes(act)) closePanels();
+      if (!["downloads", "settings", "closed", "history", "cleardata", "extensions", "vpn", "passwords", "tabsearch"].includes(act)) closePanels();
     });
   }
   for (const b of document.querySelectorAll("[data-pref]")) {
@@ -1336,12 +1507,15 @@
   document.addEventListener("keydown", (e) => {
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
-    if (e.key === "Escape" && menuOpen) { closePanels(); e.preventDefault(); return; }
+    if (e.key === "Escape" && (menuOpen || !$("panel-history").classList.contains("hidden") || !$("panel-clear").classList.contains("hidden"))) { closePanels(); e.preventDefault(); return; }
     if (ctrl && k === "t" && !e.shiftKey) { post({ cmd: "newtab" }); e.preventDefault(); return; }
     if (ctrl && k === "t" && e.shiftKey) { post({ cmd: "reopen" }); e.preventDefault(); return; }
     if (ctrl && k === "a" && e.shiftKey) { openTabSearch(); e.preventDefault(); return; }
     if (ctrl && k === "w") { const t = state && state.tabs.find(x => x.active); post({ cmd: "closetab", id: t && t.id }); e.preventDefault(); return; }
     if (ctrl && k === "l") { box.focus(); box.select(); e.preventDefault(); return; }
+    if (ctrl && k === "h") { openHistory(); e.preventDefault(); return; }
+    if (ctrl && k === "j") { openDownloads(); e.preventDefault(); return; }
+    if (ctrl && e.shiftKey && e.key === "Delete") { openClear(); e.preventDefault(); return; }
     if (ctrl && k === "r") { post({ cmd: "reload" }); e.preventDefault(); return; }
     if (ctrl && k === "f") { openFind(); e.preventDefault(); return; }
     if (ctrl && k === "d") { post({ cmd: "bookmark" }); e.preventDefault(); return; }
@@ -1357,6 +1531,8 @@
       if (!e.data || typeof e.data !== "object") return;
       if (e.data.tabs) render(e.data);
       else if (e.data.downloads) renderDownloads(e.data.downloads);
+      else if (e.data.history) { visits = e.data.history; renderHistory(); }
+      else if (e.data.open) ({ history: openHistory, clear: openClear, downloads: openDownloads })[e.data.open]?.();
       else if (e.data.passwords) { pw = e.data.passwords; renderPwList(); }
       else if (e.data.password) showPw(e.data.password);
     });

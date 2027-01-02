@@ -109,7 +109,7 @@ means the project does not claim it at all.
 | Claim | Implementation | Status |
 | --- | --- | --- |
 | No telemetry, no analytics, no crash pings | there is no code that sends anything except the pages you open | **Verified by construction** — no HTTP client exists outside the engine |
-| No history database | no history module or file exists | **Verified by absence** |
+| No history in a Private Session or incognito tab | only tabs of a Standard Session are recorded (Windows), in `history.jsonl`, unencrypted, for at most 30 days; Linux records nothing | **Partial** — checked by hand-run browser tests, not in CI; the age limit has unit tests |
 | Private Session by default | ephemeral `WebKitContext` on Linux; InPrivate tabs plus `ClearBrowsingDataAll` on Windows | **Partial** — enforced by configuration, and the probe cannot read storage APIs on its opaque origin, so it reports `skip` |
 | Canvas noise is per-session | seeded shim, salt rotated on every launch | **Verified** — probe: stable within a session, different across sessions |
 | User agent matches the engine | UA derived from the runtime version, never a hard-coded foreign browser | **Verified** — probe asserts engine consistency |

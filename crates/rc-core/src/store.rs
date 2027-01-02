@@ -80,6 +80,9 @@ pub struct Prefs {
     pub tabs_in_titlebar: bool,
     /// Offer to save the passwords typed into pages (Windows shell only).
     pub offer_passwords: bool,
+    /// Days to keep the history of a Standard Session, at most 30; 0 keeps none
+    /// (Windows shell only).
+    pub history_days: u32,
 }
 
 impl Default for Prefs {
@@ -103,6 +106,7 @@ impl Default for Prefs {
             block_trackers: true,
             tabs_in_titlebar: true,
             offer_passwords: true,
+            history_days: crate::history::MAX_DAYS,
         }
     }
 }
@@ -136,6 +140,7 @@ impl Prefs {
             p.theme = crate::themes::DEFAULT_ID.to_string();
         }
         p.zoom = p.zoom.clamp(0.25, 5.0);
+        p.history_days = p.history_days.min(crate::history::MAX_DAYS);
         p
     }
 
@@ -255,6 +260,10 @@ impl Prefs {
                     }
                 }
             }
+            "history_days" => match value.as_u64() {
+                Some(d) => self.history_days = d.min(crate::history::MAX_DAYS.into()) as u32,
+                None => changed = false,
+            },
             "zoom" => self.zoom = value.as_f64().unwrap_or(self.zoom).clamp(0.25, 5.0),
             _ => changed = false,
         }
