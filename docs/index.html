@@ -75,7 +75,7 @@
     <h1>Buka 10 tab, RAM 65% lebih hemat dari Chrome</h1>
     <p>Peramban Web adalah browser ringan untuk Windows dan Linux, dibuat dengan Rust. Tracker langsung diblokir, ad blocker tinggal dinyalakan di Settings, dan di Windows tab yang tidak dipakai otomatis di&#8209;sleep.</p>
     <div class="btns"><a class="btn big" id="dl" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi">Download untuk Windows</a><a class="btn alt big" id="dl2" href="#linux">Download untuk Linux</a></div>
-    <p class="note" id="dlnote" style="margin-top:12px">Gratis, 1,6 MB, untuk Windows 10 dan 11. <a href="#pasang">Cara install</a></p>
+    <p class="note" id="dlnote" style="margin-top:12px">Gratis, 1,6 MB, untuk Windows 10 dan 11. <a href="#pasang">Cara install</a><span id="dlexe"> · <a href="#exe">Versi .exe tanpa install</a></span></p>
   </div>
   <figure>
     <figcaption>Pemakaian RAM (MB)</figcaption>
@@ -149,7 +149,7 @@
   <h2>Cara install</h2>
   <div class="cols" style="align-items:start">
   <div id="windows">
-    <h3>Windows 10 dan 11</h3>
+    <h3>Windows 10 dan 11: installer</h3>
     <ol>
       <li>Klik tombol di bawah untuk download installer. Tidak perlu akses administrator.</li>
       <li>Buka file <b>PerambanWeb.msi</b> di folder Downloads.</li>
@@ -157,9 +157,15 @@
       <li>Tunggu beberapa detik sampai Peramban Web terbuka. Shortcut-nya ada di Start menu.</li>
     </ol>
     <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.msi">Download untuk Windows</a></p>
-    <h3 style="margin-top:24px">Tanpa install</h3>
-    <p>Download <b>PerambanWeb.exe</b>, simpan di folder mana saja, lalu klik dua kali. Tidak perlu akses administrator. Shortcut di Start menu tidak dibuat.</p>
+    <h3 id="exe" style="margin-top:32px">Windows 10 dan 11: .exe tanpa install</h3>
+    <ol>
+      <li>Klik tombol di bawah untuk download <b>PerambanWeb.exe</b> (4,2 MB). Tidak perlu akses administrator.</li>
+      <li>Pindahkan file-nya ke folder yang Anda mau, misalnya Documents.</li>
+      <li>Klik dua kali. Kalau muncul "Windows protected your PC", klik <b>More info</b>, lalu <b>Run anyway</b>.</li>
+      <li>Supaya mudah dibuka lagi, klik kanan icon-nya di taskbar, lalu pilih <b>Pin to taskbar</b>.</li>
+    </ol>
     <p><a class="btn light" href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb.exe">Download .exe</a></p>
+    <p class="note">Untuk update, download lagi dan timpa file lama. Untuk menghapus, hapus file-nya. Kalau muncul pesan WebView2 belum terpasang, pakai <a href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-Setup.exe">PerambanWeb-Setup.exe</a>. Komputer ARM: <a href="https://github.com/adisaputra10/peramban/releases/latest/download/PerambanWeb-arm64.exe">download .exe ARM64</a>.</p>
   </div>
   <div id="linux">
     <h3>Ubuntu dan Debian</h3>
@@ -185,6 +191,7 @@
   {
     const ua = navigator.userAgent, q = (id) => document.getElementById(id);
     const note = (t) => { q('dlnote').firstChild.textContent = t; };
+    if (/Android|iPhone|iPad|Macintosh|Linux/.test(ua)) q('dlexe').remove();
     if (/Android|iPhone|iPad|Macintosh/.test(ua)) {
       note('Peramban Web hanya untuk komputer Windows dan Linux. Buka halaman ini di komputer Anda. ');
     } else if (/Linux/.test(ua)) {
