@@ -6,8 +6,8 @@
 1 24 "app.manifest"
 
 1 VERSIONINFO
-FILEVERSION 0,3,4,0
-PRODUCTVERSION 0,3,4,0
+FILEVERSION 0,3,5,0
+PRODUCTVERSION 0,3,5,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -17,11 +17,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "RustChrome contributors"
       VALUE "FileDescription", "Peramban Web"
-      VALUE "FileVersion", "0.3.4.0"
+      VALUE "FileVersion", "0.3.5.0"
       VALUE "InternalName", "rustchrome"
       VALUE "OriginalFilename", "rustchrome.exe"
       VALUE "ProductName", "Peramban Web"
-      VALUE "ProductVersion", "0.3.4"
+      VALUE "ProductVersion", "0.3.5"
       VALUE "LegalCopyright", "MIT License"
     END
   END

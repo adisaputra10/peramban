@@ -19,10 +19,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
     BrowserExtensionRemoveCompletedHandler, ClearBrowsingDataCompletedHandler,
-    ContentLoadingEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
-    ExecuteScriptCompletedHandler, HistoryChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ContentLoadingEventHandler, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+    HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
     WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
@@ -61,8 +61,13 @@ pub const WM_VPN: u32 = WM_APP + 4;
 /// The file dialog is done and left its answer in [`VPN_FILE`].
 const WM_VPN_FILE: u32 = WM_APP + 5;
 static VPN_FILE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-/// The old web engine has ended after [`App::restart_engine`].
+/// The old web engine has ended after [`App::restart_engine`]. With a WPARAM
+/// it is a deadline instead: [`GATHERED`] or [`RESTORED`].
 const WM_RESTART_ENGINE: u32 = WM_APP + 6;
+/// Cookies that were not read by now are left behind.
+const GATHERED: usize = 1;
+/// Tabs no longer wait for their cookies.
+const RESTORED: usize = 2;
 /// The extension worker left its answer in [`PREPARED`].
 const WM_EXTENSION: u32 = WM_APP + 3;
 static PREPARED: std::sync::Mutex<Option<Result<Extension, String>>> = std::sync::Mutex::new(None);
@@ -248,6 +253,15 @@ pub struct App {
     /// Open the panel again after the engine was restarted for the VPN.
     vpn_show: bool,
     vpn_error: Option<String>,
+    /// The running engine uses the VPN proxy. It only takes one at its start.
+    proxied: bool,
+    /// How many profiles still have to hand over their cookies before the
+    /// engine restarts.
+    gathering: Option<usize>,
+    /// Cookies to put back after that restart, by "in private".
+    cookies: Vec<(bool, Vec<Value>)>,
+    /// Profiles being given their cookies, and how many are left to set.
+    restoring: Vec<(bool, usize)>,
     /// A `pritunl://` link a page tried to open, offered in the VPN panel.
     vpn_offer: Option<String>,
     /// A file just picked, until the panel has been told.
@@ -277,6 +291,7 @@ impl App {
     ) -> Self {
         let runtime = webview::runtime_version().unwrap_or_else(|| "unknown".into());
         let ua = privacy::user_agent(&runtime);
+        let proxied = vpn.port().is_some();
         Self {
             hwnd,
             env,
@@ -332,6 +347,10 @@ impl App {
             vpn_choosing: false,
             vpn_show: false,
             vpn_error: None,
+            proxied,
+            gathering: None,
+            cookies: Vec::new(),
+            restoring: Vec::new(),
             vpn_offer: None,
             vpn_chosen: None,
             vault: Vault::load(),
@@ -578,6 +597,15 @@ impl App {
         }
     }
 
+    /// Open a link of tab `from` in a tab behind it, in the same session.
+    fn open_behind(&mut self, from: u64, url: String) {
+        let Some(t) = self.tabs.iter().find(|t| t.id == from) else {
+            return;
+        };
+        let (incognito, in_private) = (t.incognito, t.in_private);
+        self.new_tab_inner(Some(url), false, incognito, in_private, None);
+    }
+
     fn new_tab_inner(
         &mut self,
         url: Option<String>,
@@ -687,18 +715,22 @@ impl App {
                     }
                 }
 
-                let wants = self.tabs[idx].wants.clone();
-                if let Some(url) = wants {
-                    if url.is_empty() {
-                        self.show_new_tab(idx);
-                    } else {
-                        self.load_in(idx, &url);
-                    }
+                if !self.restore_cookies(idx) {
+                    self.open_wanted(idx);
                 }
                 self.sync_tab_memory();
                 self.relayout();
                 self.push_state();
             }
+        }
+    }
+
+    /// Load what a tab was waiting to show.
+    fn open_wanted(&mut self, idx: usize) {
+        match self.tabs[idx].wants.clone() {
+            Some(url) if url.is_empty() => self.show_new_tab(idx),
+            Some(url) => self.load_in(idx, &url),
+            None => {}
         }
     }
 
@@ -865,6 +897,20 @@ impl App {
             }));
             let mut t = 0i64;
             let _ = wv.add_NewWindowRequested(&h, &mut t);
+
+            // -- right-click on a link
+            let env = self.env.clone();
+            let h = ContextMenuRequestedEventHandler::create(Box::new(move |_s, args| {
+                if let Some(args) = args {
+                    // Without our entry the engine's own menu still works.
+                    let _ = offer_new_tab(&env, &args, id);
+                }
+                Ok(())
+            }));
+            let mut t = 0i64;
+            if let Ok(w11) = wv.cast::<ICoreWebView2_11>() {
+                let _ = w11.add_ContextMenuRequested(&h, &mut t);
+            }
 
             // -- window.close() from a popup
             let h = WindowCloseRequestedEventHandler::create(Box::new(move |_s, _a| {
@@ -2373,7 +2419,7 @@ impl App {
             "vpn": {
                 "profiles": self.vpn.snapshot(), "error": self.vpn_error,
                 "offer": self.vpn_offer, "show": self.vpn_show,
-                "chosen": self.vpn_chosen,
+                "chosen": self.vpn_chosen, "reload": !self.proxied,
             },
             "pw": {
                 "ask": self.pw_ask.as_ref().map(|(t, offer)| json!({
@@ -2615,10 +2661,11 @@ impl App {
                 // Passed on once, never stored.
                 let password = msg.key.unwrap_or_default();
                 let user = msg.label.unwrap_or_default();
-                self.vpn_error = self
-                    .vpn
-                    .start(&msg.text.unwrap_or_default(), &user, &password)
-                    .err();
+                let id = msg.text.unwrap_or_default();
+                self.vpn_error = self.vpn.start(&id, &user, &password).err();
+                if self.vpn_error.is_none() && !self.proxied {
+                    self.restart_with_cookies();
+                }
                 self.push_state();
             }
             "vpnstop" => self.vpn.stop(),
@@ -2707,12 +2754,7 @@ impl App {
 
     fn add_vpn(&mut self, path: &str) {
         match self.vpn.add(path) {
-            Ok(restart) => {
-                self.vpn_error = None;
-                if restart {
-                    self.restart_engine();
-                }
-            }
+            Ok(()) => self.vpn_error = None,
             Err(e) => self.vpn_error = Some(e),
         }
         self.push_state();
@@ -2976,6 +3018,118 @@ impl App {
         }
     }
 
+    /// Restart the engine for the VPN without signing the user out: a Private
+    /// Session only lives in the engine's memory and would end with it. The
+    /// cookies stay in our memory meanwhile and are never written to disk.
+    fn restart_with_cookies(&mut self) {
+        if self.gathering.is_some() || self.recovering {
+            return;
+        }
+        let mut from: Vec<(bool, ICoreWebView2)> = Vec::new();
+        // The active tab first: the others may be asleep.
+        let active = self.tabs.get(self.active);
+        for t in active.into_iter().chain(&self.tabs) {
+            if let Some(wv) = &t.webview {
+                if !from.iter().any(|(p, _)| *p == t.in_private) {
+                    from.push((t.in_private, wv.clone()));
+                }
+            }
+        }
+        self.cookies.clear();
+        self.gathering = Some(from.len());
+        if from.is_empty() {
+            self.restart_engine();
+            return;
+        }
+        for (in_private, wv) in from {
+            if let Ok(w3) = wv.cast::<ICoreWebView2_3>() {
+                let _ = unsafe { w3.Resume() };
+            }
+            passwords::call(&wv, "Network.getAllCookies", &json!({}), move |r| {
+                with_app(move |a| a.gather_cookies(in_private, &r));
+            });
+        }
+        self.deadline(GATHERED, Duration::from_secs(3));
+    }
+
+    fn gather_cookies(&mut self, in_private: bool, r: &Value) {
+        let Some(left) = self.gathering else { return };
+        let all = r["cookies"].as_array().map_or(&[][..], Vec::as_slice);
+        // A normal profile keeps the ones with an end date itself.
+        let list: Vec<Value> = all
+            .iter()
+            .filter(|c| in_private || c["session"] == true)
+            .map(cookie_param)
+            .collect();
+        if !list.is_empty() {
+            self.cookies.push((in_private, list));
+        }
+        self.gathering = Some(left.saturating_sub(1));
+        if left <= 1 {
+            self.restart_engine();
+        }
+    }
+
+    /// Give the profile of a new tab its cookies back. `true` when the tab has
+    /// to wait for them: a page that loads first would see a signed-out user.
+    fn restore_cookies(&mut self, idx: usize) -> bool {
+        let in_private = self.tabs[idx].in_private;
+        if let Some(i) = self.cookies.iter().position(|(p, _)| *p == in_private) {
+            if let Some(wv) = self.tabs[idx].webview.clone() {
+                let (_, list) = self.cookies.swap_remove(i);
+                self.restoring.push((in_private, list.len()));
+                for c in &list {
+                    passwords::call(&wv, "Network.setCookie", c, move |_| {
+                        with_app(move |a| a.cookie_restored(in_private));
+                    });
+                }
+                self.deadline(RESTORED, Duration::from_secs(5));
+            }
+        }
+        self.restoring.iter().any(|(p, _)| *p == in_private)
+    }
+
+    fn cookie_restored(&mut self, in_private: bool) {
+        let Some(i) = self.restoring.iter().position(|(p, _)| *p == in_private) else {
+            return;
+        };
+        self.restoring[i].1 -= 1;
+        if self.restoring[i].1 == 0 {
+            self.restoring.swap_remove(i);
+            self.open_waiting(in_private);
+        }
+    }
+
+    fn open_waiting(&mut self, in_private: bool) {
+        for idx in 0..self.tabs.len() {
+            if self.tabs[idx].in_private == in_private && self.tabs[idx].webview.is_some() {
+                self.open_wanted(idx);
+            }
+        }
+    }
+
+    /// The engine did not answer in time: go on without the cookies.
+    fn on_deadline(&mut self, which: usize) {
+        if which == GATHERED && self.gathering.is_some() {
+            self.restart_engine();
+        } else if which == RESTORED {
+            for (in_private, _) in std::mem::take(&mut self.restoring) {
+                self.open_waiting(in_private);
+            }
+        }
+    }
+
+    fn deadline(&self, which: usize, after: Duration) {
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_RESTART_ENGINE, WPARAM(which), LPARAM(0));
+            }
+        });
+    }
+
     /// Start the web engine again with the VPN proxy, which it only accepts at
     /// its start. All its windows must be closed before.
     fn restart_engine(&mut self) {
@@ -2985,6 +3139,7 @@ impl App {
                 let _ = ch.webview.BrowserProcessId(&mut pid);
             }
         }
+        self.gathering = None;
         self.recovering = true;
         self.vpn_show = true;
         for t in &mut self.tabs {
@@ -3271,6 +3426,7 @@ impl App {
     /// Close everything that belongs to the current identity and return the
     /// storage that still has to be wiped.
     fn end_identity(&mut self) -> Vec<ICoreWebView2Profile2> {
+        self.cookies.clear();
         // A new identity means a new canvas key as well as fresh storage.
         self.seed.rotate();
         // Take the profiles while the webviews still exist, then close every
@@ -3739,6 +3895,92 @@ fn build_find_js(term: &str, case: bool, back: Option<bool>) -> String {
     )
 }
 
+/// Put "Open link in new tab" where the engine offers a new window, which this
+/// browser does not have.
+unsafe fn offer_new_tab(
+    env: &ICoreWebView2Environment,
+    args: &ICoreWebView2ContextMenuRequestedEventArgs,
+    id: u64,
+) -> windows::core::Result<()> {
+    let target = args.ContextMenuTarget()?;
+    let mut is_link = BOOL(0);
+    target.HasLinkUri(&mut is_link)?;
+    if !is_link.as_bool() {
+        return Ok(());
+    }
+    let mut p = PWSTR::null();
+    target.LinkUri(&mut p)?;
+    let uri = webview::take(p);
+    if !rc_core::is_allowed_navigation(&uri) {
+        return Ok(());
+    }
+    let item = env
+        .cast::<ICoreWebView2Environment9>()?
+        .CreateContextMenuItem(
+            h!("Open link in new tab"),
+            None,
+            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+        )?;
+    let chosen = CustomItemSelectedEventHandler::create(Box::new(move |_s, _a| {
+        let uri = uri.clone();
+        with_app(move |a| a.open_behind(id, uri));
+        Ok(())
+    }));
+    let mut t = 0i64;
+    item.add_CustomItemSelected(&chosen, &mut t)?;
+
+    let items = args.MenuItems()?;
+    let mut count = 0u32;
+    items.Count(&mut count)?;
+    let mut at = 0;
+    for i in 0..count {
+        let mut p = PWSTR::null();
+        items.GetValueAtIndex(i)?.Name(&mut p)?;
+        if webview::take(p) == "openLinkInNewWindow" {
+            items.RemoveValueAtIndex(i)?;
+            at = i;
+            break;
+        }
+    }
+    items.InsertValueAtIndex(at, &item)
+}
+
+/// A cookie as `Network.getAllCookies` tells it, the way `Network.setCookie`
+/// wants it.
+fn cookie_param(c: &Value) -> Value {
+    let mut p = json!({});
+    for k in [
+        "name",
+        "value",
+        "path",
+        "secure",
+        "httpOnly",
+        "sameSite",
+        "priority",
+        "sourceScheme",
+        "sourcePort",
+        "partitionKey",
+    ] {
+        if !c[k].is_null() {
+            p[k] = c[k].clone();
+        }
+    }
+    if c["session"] != true {
+        p["expires"] = c["expires"].clone();
+    }
+    let domain = c["domain"].as_str().unwrap_or_default();
+    if domain.starts_with('.') {
+        p["domain"] = json!(domain);
+    } else {
+        // Only for this host. With a domain it would become one for its
+        // subdomains too, which a `__Host-` cookie may not be.
+        let scheme = if c["secure"] == true { "https" } else { "http" };
+        let path = c["path"].as_str().unwrap_or("/");
+        p["url"] = json!(format!("{scheme}://{domain}{path}"));
+    }
+    p
+}
+
 /// Wipe the browsing data of each profile, waiting at most `timeout` for each.
 fn clear_profiles(profiles: &[ICoreWebView2Profile2], timeout: Duration) {
     for profile in profiles {
@@ -3844,6 +4086,10 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             with_app(App::on_password_event);
             LRESULT(0)
         }
+        WM_RESTART_ENGINE if wp.0 != 0 => {
+            with_app(move |a| a.on_deadline(wp.0));
+            LRESULT(0)
+        }
         WM_RESTART_ENGINE => {
             start_engine_again("The VPN is ready");
             LRESULT(0)
@@ -3894,6 +4140,7 @@ fn start_engine_again(notice: &'static str) {
     let env = webview::create_environment(proxy);
     with_app(move |a| match env {
         Ok(env) => {
+            a.proxied = proxy.is_some();
             a.rebuild(env);
             a.notice = Some(notice.into());
         }

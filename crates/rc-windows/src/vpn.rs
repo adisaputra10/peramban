@@ -64,7 +64,8 @@ impl Vpn {
         v
     }
 
-    /// The proxy the browser has to use, once there is a profile.
+    /// The proxy the browser has to use, once it runs: from the start when there
+    /// is a profile, else from the first connection.
     pub fn port(&self) -> Option<u16> {
         self.engine.as_ref().map(Engine::port)
     }
@@ -86,9 +87,8 @@ impl Vpn {
             .map_err(|e| format!("could not save the profile: {e}"))
     }
 
-    /// Add the profiles in a file. Says whether the browser engine has to
-    /// restart to use the VPN, which only the very first profile needs.
-    pub fn add(&mut self, path: &str) -> Result<bool, String> {
+    /// Add the profiles in a file. Nothing runs until one is connected.
+    pub fn add(&mut self, path: &str) -> Result<(), String> {
         let path = Path::new(path.trim().trim_matches('"'));
         if !path.is_absolute() {
             return Err("Choose an .ovpn or .tar file from this computer".into());
@@ -139,18 +139,16 @@ impl Vpn {
                 asks_password: cfg.needs_password,
             });
         }
-        self.save()?;
-        if self.engine.is_some() {
-            return Ok(false);
-        }
-        self.start_engine();
-        if self.engine.is_none() {
-            return Err("The VPN could not be started".into());
-        }
-        Ok(true)
+        self.save()
     }
 
-    pub fn start(&self, id: &str, user: &str, password: &str) -> Result<(), String> {
+    pub fn start(&mut self, id: &str, user: &str, password: &str) -> Result<(), String> {
+        if self.engine.is_none() {
+            self.start_engine();
+            if self.engine.is_none() {
+                return Err("The VPN could not be started".into());
+            }
+        }
         let p = self.profiles.iter().find(|p| p.id == id);
         let (Some(p), Some(engine)) = (p, &self.engine) else {
             return Err("This profile does not exist any more".into());

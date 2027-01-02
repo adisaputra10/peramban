@@ -734,8 +734,9 @@
     if (cur) cur.scrollIntoView({ block: "nearest" });
   }
 
-  let vpnKey = "";
+  let vpnKey = "", vpnReload = false;
   function renderVpn(v) {
+    vpnReload = v.reload;
     const on = v.profiles.some((p) => p.phase === "on");
     $("vpn-btn").classList.toggle("hidden", !on);
     $("vpnlabel").textContent = on ? "on" : "";
@@ -790,6 +791,7 @@
       go.className = "link";
       go.textContent = p.phase === "on" ? "Disconnect" : off ? "Connect" : "Cancel";
       go.addEventListener("click", () => {
+        if (off && vpnReload && !confirm("The first connection loads your open tabs again. Most sites keep you signed in, but text you have not sent yet is lost. Connect now?")) return;
         post(off ? { cmd: "vpnstart", text: p.id, label: user ? user.value : "", key: pw ? pw.value : "" } : { cmd: "vpnstop" });
         if (pw) pw.value = "";
       });

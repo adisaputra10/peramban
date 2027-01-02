@@ -374,7 +374,7 @@ pub fn fill(wv: &ICoreWebView2, context: i64, l: &Login, done: impl Fn(bool) + '
     );
 }
 
-fn call(wv: &ICoreWebView2, method: &str, params: &Value, done: impl Fn(Value) + 'static) {
+pub fn call(wv: &ICoreWebView2, method: &str, params: &Value, done: impl Fn(Value) + 'static) {
     let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_hr, r: String| {
         done(serde_json::from_str(&r).unwrap_or_default());
         Ok(())
